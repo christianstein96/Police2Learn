@@ -112,7 +112,20 @@ try {
   // Wieder online, Abgleich
   await context.setOffline(false);
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await page.waitForTimeout(8000);
+  // Serverseitig pruefen (eigene Sitzung des Testnutzers, RLS): alle Bewertungen inkl. Offline-Bewertung muessen ankommen
+  const own = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY);
+  const login = await own.auth.signInWithPassword({ email: EMAIL, password: PASSWORD });
+  if (login.error) throw new Error('Login fuer Serverpruefung fehlgeschlagen: ' + login.error.message);
+  let count = -1;
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    const { count: c, error } = await own.from('review_log').select('*', { count: 'exact', head: true });
+    if (error) throw new Error('review_log-Abfrage fehlgeschlagen: ' + error.message);
+    count = c ?? 0;
+    if (count === ratings) break;
+    await page.waitForTimeout(1000);
+  }
+  check(count === ratings, `Server review_log enthaelt ${ratings} Bewertungen (gefunden: ${count}), Offline-Bewertung synchronisiert`);
   console.log('total ratings:', ratings, '(offline:', offlineRatings + ')');
   console.log('E2E_RATINGS=' + ratings);
 } catch (e) {
@@ -123,4 +136,4 @@ try {
 }
 await browser.close();
 if (failed) process.exit(1);
-console.log('E2E OK (Server-Pruefung per SQL: review_log-Anzahl = E2E_RATINGS, 1 Meldung)');
+console.log('E2E OK');
