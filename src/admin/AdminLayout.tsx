@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase';
 import Reports from './Reports';
 import CardEditor from './CardEditor';
 import Users from './Users';
+import Laws from './Laws';
 
 type State = 'loading' | 'admin' | 'forbidden' | 'error';
 
@@ -55,7 +56,7 @@ export default function AdminLayout() {
         <Route path="meldungen" element={<Reports />} />
         <Route path="karte/:id" element={<CardEditor />} />
         <Route path="nutzer" element={<Users />} />
-        <Route path="gesetze" element={<h1>Gesetze</h1>} />
+        <Route path="gesetze" element={<Laws />} />
       </Routes>
     </main>
   );
