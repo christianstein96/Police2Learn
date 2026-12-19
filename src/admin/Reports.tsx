@@ -42,10 +42,11 @@ export default function Reports() {
       const cardIds = [...new Set(list.map((r) => r.card_id))];
       const userIds = [...new Set(list.map((r) => r.user_id))];
       const [cards, profiles] = await Promise.all([
-        cardIds.length ? supabase.from('cards').select('id, front').in('id', cardIds) : { data: [] },
-        userIds.length ? supabase.from('profiles').select('id, display_name').in('id', userIds) : { data: [] },
+        cardIds.length ? supabase.from('cards').select('id, front').in('id', cardIds) : { data: [], error: null },
+        userIds.length ? supabase.from('profiles').select('id, display_name').in('id', userIds) : { data: [], error: null },
       ]);
       if (!active) return;
+      if (cards.error || profiles.error) setError('Meldungen konnten nicht vollständig geladen werden.');
       setFronts(Object.fromEntries(((cards.data ?? []) as { id: string; front: string }[]).map((c) => [c.id, c.front])));
       setNames(Object.fromEntries(((profiles.data ?? []) as { id: string; display_name: string }[]).map((p) => [p.id, p.display_name])));
       setReports(list);
@@ -73,9 +74,15 @@ export default function Reports() {
 
   async function markFixed(r: Report) {
     setError(null);
-    const { error: e1 } = await supabase.from('reports').update({ status: 'fixed' }).eq('id', r.id);
+    // Card first: a failure leaves the report open and retryable.
+    // Only reactivate cards hidden by this report, not by a law change.
+    const { error: e1 } = await supabase
+      .from('cards')
+      .update({ status: 'active' })
+      .eq('id', r.card_id)
+      .eq('status', 'hidden_report');
     if (e1) return setError('Aktion fehlgeschlagen. Bitte erneut versuchen.');
-    const { error: e2 } = await supabase.from('cards').update({ status: 'active' }).eq('id', r.card_id);
+    const { error: e2 } = await supabase.from('reports').update({ status: 'fixed' }).eq('id', r.id);
     if (e2) return setError('Aktion fehlgeschlagen. Bitte erneut versuchen.');
     patchLocal(r.id, { status: 'fixed' });
   }

@@ -9,6 +9,8 @@ type Row = Record<string, unknown>;
 const h = vi.hoisted(() => ({
   tables: {} as Record<string, Row[]>,
   failUpdate: false,
+  failUpdateTable: '' as string,
+  failSelectTable: '' as string,
   updates: [] as { table: string; patch: Row; filters: [string, unknown][] }[],
 }));
 
@@ -23,10 +25,11 @@ vi.mock('../lib/supabase', () => {
     const run = () => {
       if (patch) {
         h.updates.push({ table, patch, filters: [...filters] });
-        if (h.failUpdate) return { data: null, error: new Error('fail') };
+        if (h.failUpdate || h.failUpdateTable === table) return { data: null, error: new Error('fail') };
         h.tables[table].filter(matches).forEach((r) => Object.assign(r, patch));
         return { data: null, error: null };
       }
+      if (h.failSelectTable === table) return { data: null, error: new Error('fail') };
       const rows = h.tables[table].filter(matches).map((r) => ({ ...r }));
       if (single) return { data: rows[0] ?? null, error: rows[0] ? null : new Error('none') };
       return { data: rows, error: null };
@@ -77,6 +80,8 @@ function seed(role = 'admin') {
     ],
   };
   h.failUpdate = false;
+  h.failUpdateTable = '';
+  h.failSelectTable = '';
   h.updates = [];
 }
 
@@ -146,5 +151,31 @@ describe('Admin', () => {
     h.failUpdate = true;
     await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
     expect(await screen.findByText('Speichern fehlgeschlagen. Bitte erneut versuchen.')).toBeInTheDocument();
+  });
+
+  it('keeps the report open when the card update fails', async () => {
+    h.failUpdateTable = 'cards';
+    renderAdmin();
+    await screen.findByText('Tippfehler');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Öffnen' })[0]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Als erledigt markieren' }));
+    expect(await screen.findByText('Aktion fehlgeschlagen. Bitte erneut versuchen.')).toBeInTheDocument();
+    expect(h.tables.reports[0].status).toBe('open');
+  });
+
+  it('does not reactivate a card hidden by a law change', async () => {
+    h.tables.cards[0].status = 'hidden_law_change';
+    renderAdmin();
+    await screen.findByText('Tippfehler');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Öffnen' })[0]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Als erledigt markieren' }));
+    await waitFor(() => expect(h.tables.reports[0].status).toBe('fixed'));
+    expect(h.tables.cards[0].status).toBe('hidden_law_change');
+  });
+
+  it('warns when card or profile queries fail', async () => {
+    h.failSelectTable = 'cards';
+    renderAdmin();
+    expect(await screen.findByText('Meldungen konnten nicht vollständig geladen werden.')).toBeInTheDocument();
   });
 });
