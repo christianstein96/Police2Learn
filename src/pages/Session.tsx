@@ -7,10 +7,9 @@ import { buildQueue } from '../learning/queue';
 import { createSessionClock } from '../learning/timer';
 import { todayBerlin } from '../learning/leitner';
 import ReportDialog from '../components/ReportDialog';
-import { SESSION_CONFIG_KEY } from './SessionSetup';
+import { SESSION_CONFIG_KEY, SESSION_RESULT_KEY } from '../lib/sessionKeys';
 import type { Card, Review, SessionConfig, SessionResult } from '../lib/types';
 
-export const SESSION_RESULT_KEY = 'lastSessionResult';
 
 interface RouteState { config?: SessionConfig; cardIds?: string[] }
 

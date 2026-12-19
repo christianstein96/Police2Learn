@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { db } from '../offline/db';
 import type { Category, FormatChoice, Law, SessionConfig } from '../lib/types';
 
-export const SESSION_CONFIG_KEY = 'sessionConfig';
+import { SESSION_CONFIG_KEY } from '../lib/sessionKeys';
+export { SESSION_CONFIG_KEY };
 const QUICK_MINUTES = [5, 10, 15, 30];
 const FORMATS: { value: FormatChoice; label: string }[] = [
   { value: 'wissen', label: 'Nur Wissen' },
