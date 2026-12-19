@@ -1,0 +1,178 @@
+-- RLS-Prüfung. Läuft als ein einziger DO-Block (execute_sql kann kein
+-- explizites BEGIN/ROLLBACK über mehrere Aufrufe). Alle Prüfungen laufen
+-- innerhalb des Blocks; am Ende wird bewusst die Sentinel-Ausnahme
+-- 'RLS OK (rolled back)' geworfen, die die gesamte Arbeit zurückrollt.
+-- Erfolg = genau diese Fehlermeldung. Jede andere Meldung 'FAIL: ...' = Fehler.
+do $$
+declare
+  adm uuid := '00000000-0000-0000-0000-0000000000a1';
+  ua  uuid := '00000000-0000-0000-0000-0000000000a2';
+  ub  uuid := '00000000-0000-0000-0000-0000000000a3';
+  cat uuid := '00000000-0000-0000-0000-0000000000c1';
+  law uuid := '00000000-0000-0000-0000-0000000000d1';
+  c1  uuid := '00000000-0000-0000-0000-0000000000e1'; -- active
+  c2  uuid := '00000000-0000-0000-0000-0000000000e2'; -- hidden_law_change
+  c3  uuid := '00000000-0000-0000-0000-0000000000e3'; -- active, wird gemeldet
+  n int;
+  v text;
+  ts timestamptz;
+  t text;
+begin
+  -- Setup als Besitzer
+  insert into auth.users(id, aud, role, email) values
+    (adm,'authenticated','authenticated','adm@test.invalid'),
+    (ua,'authenticated','authenticated','a@test.invalid'),
+    (ub,'authenticated','authenticated','b@test.invalid');
+  insert into public.profiles(id, display_name, role) values
+    (adm,'Admin','admin'),(ua,'A','learner'),(ub,'B','learner');
+  insert into public.categories(id,name,sort) values (cat,'ZZ Test',999);
+  insert into public.laws(id,category_id,short_name,full_name,sort) values (law,cat,'ZZTEST','ZZ Testgesetz',999);
+  insert into public.cards(id,law_id,kind,front,back,explanation,norm_ref,status,updated_at) values
+    (c1,law,'wissen','f','b','e','n','active','2000-01-01'),
+    (c2,law,'wissen','f','b','e','n','hidden_law_change','2000-01-01'),
+    (c3,law,'fall','f','b','e','n','active','2000-01-01');
+  insert into public.invites(label) values ('x');
+  insert into public.password_resets(user_id) values (ua);
+
+  -- updated_at-Trigger greift auch bei Statusänderung
+  update public.cards set status='hidden_law_change' where id=c2;
+  select updated_at into ts from public.cards where id=c2;
+  if ts <= '2000-01-01' then raise exception 'FAIL: cards.updated_at not bumped on status change'; end if;
+  update public.cards set updated_at='2000-01-01' where id=c3;
+
+  -- Learner B legt Fortschritt an
+  perform set_config('request.jwt.claims', json_build_object('sub',ub,'role','authenticated')::text, true);
+  set local role authenticated;
+  perform public.sync_reviews(jsonb_build_array(jsonb_build_object(
+    'client_id','10000000-0000-0000-0000-000000000001','card_id',c1,'known',true,
+    'reviewed_at',now(),'box',3,'due_on',(current_date+4))));
+  reset role;
+
+  -- Learner A
+  perform set_config('request.jwt.claims', json_build_object('sub',ua,'role','authenticated')::text, true);
+  set local role authenticated;
+
+  select count(*) into n from public.cards where law_id=law;
+  if n <> 2 then raise exception 'FAIL: learner sees % cards of test law, expected 2', n; end if;
+  if exists (select 1 from public.cards where id=c2) then raise exception 'FAIL: learner sees hidden card'; end if;
+
+  begin
+    insert into public.cards(law_id,kind,front,back,explanation,norm_ref) values (law,'wissen','x','x','x','x');
+    raise exception 'FAIL: learner could insert card';
+  exception when insufficient_privilege then null; end;
+  update public.cards set front='hacked' where id=c1;
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL: learner could update card'; end if;
+
+  -- sync_reviews: doppelte client_id
+  perform public.sync_reviews(jsonb_build_array(jsonb_build_object(
+    'client_id','20000000-0000-0000-0000-000000000001','card_id',c1,'known',true,
+    'reviewed_at',now(),'box',2,'due_on',(current_date+2))));
+  perform public.sync_reviews(jsonb_build_array(jsonb_build_object(
+    'client_id','20000000-0000-0000-0000-000000000001','card_id',c1,'known',true,
+    'reviewed_at',now(),'box',2,'due_on',(current_date+2))));
+  select count(*) into n from public.review_log where client_id='20000000-0000-0000-0000-000000000001';
+  if n <> 1 then raise exception 'FAIL: duplicate client_id gave % review_log rows', n; end if;
+
+  -- älteres Review überschreibt neueres Progress nicht (auch im selben Batch, umgekehrte Reihenfolge)
+  perform public.sync_reviews(jsonb_build_array(jsonb_build_object(
+    'client_id','20000000-0000-0000-0000-000000000002','card_id',c1,'known',false,
+    'reviewed_at',now() - interval '1 day','box',1,'due_on',(current_date+1))));
+  select count(*) into n from public.progress where card_id=c1 and box=2;
+  if n <> 1 then raise exception 'FAIL: older review overwrote newer progress'; end if;
+  perform public.sync_reviews(jsonb_build_array(
+    jsonb_build_object('client_id','20000000-0000-0000-0000-000000000003','card_id',c3,'known',true,
+      'reviewed_at',now(),'box',4,'due_on',(current_date+8)),
+    jsonb_build_object('client_id','20000000-0000-0000-0000-000000000004','card_id',c3,'known',false,
+      'reviewed_at',now() - interval '2 hours','box',1,'due_on',(current_date+1))));
+  select count(*) into n from public.progress where card_id=c3 and box=4;
+  if n <> 1 then raise exception 'FAIL: same-batch older review overwrote newer progress'; end if;
+
+  -- fremder Fortschritt unsichtbar
+  select count(*) into n from public.progress where user_id=ub;
+  if n <> 0 then raise exception 'FAIL: A reads B progress'; end if;
+  select count(*) into n from public.review_log where user_id=ub;
+  if n <> 0 then raise exception 'FAIL: A reads B review_log'; end if;
+  -- fremde user_id in sync_reviews nicht möglich: Zeilen gehören auth.uid()
+  select count(*) into n from public.progress where user_id<>ua;
+  if n <> 0 then raise exception 'FAIL: progress of others visible'; end if;
+
+  -- my_review_days
+  select count(*) into n from public.my_review_days();
+  if n < 1 then raise exception 'FAIL: my_review_days empty'; end if;
+
+  -- invites, password_resets, profiles
+  select count(*) into n from public.invites;
+  if n <> 0 then raise exception 'FAIL: learner reads invites'; end if;
+  select count(*) into n from public.password_resets;
+  if n <> 0 then raise exception 'FAIL: learner reads password_resets'; end if;
+  select count(*) into n from public.profiles;
+  if n <> 1 then raise exception 'FAIL: learner sees % profiles', n; end if;
+  begin
+    update public.profiles set role='admin' where id=ua;
+    raise exception 'FAIL: learner could set own role';
+  exception when insufficient_privilege then null; end;
+  update public.profiles set display_name='A2' where id=ua;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL: learner cannot update own display_name'; end if;
+  update public.profiles set display_name='hacked' where id=ub;
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL: learner updated foreign profile'; end if;
+
+  -- Meldung blendet Karte aus
+  insert into public.reports(card_id,user_id,text) values (c3,ua,'Fehler');
+  if exists (select 1 from public.cards where id=c3) then raise exception 'FAIL: reported card still visible'; end if;
+  select count(*) into n from public.reports;
+  if n <> 0 then raise exception 'FAIL: learner reads reports'; end if;
+  begin
+    insert into public.reports(card_id,user_id,text) values (c1,ub,'fremd');
+    raise exception 'FAIL: report with foreign user_id';
+  exception when insufficient_privilege then null; end;
+  reset role;
+
+  select status, updated_at into v, ts from public.cards where id=c3;
+  if v <> 'hidden_report' then raise exception 'FAIL: card status % after report', v; end if;
+  if ts <= '2000-01-01' then raise exception 'FAIL: updated_at not bumped by report'; end if;
+
+  -- Admin
+  perform set_config('request.jwt.claims', json_build_object('sub',adm,'role','authenticated')::text, true);
+  set local role authenticated;
+  select count(*) into n from public.cards where law_id=law;
+  if n <> 3 then raise exception 'FAIL: admin sees % cards, expected 3', n; end if;
+  select count(*) into n from public.progress where user_id<>adm;
+  if n <> 0 then raise exception 'FAIL: admin reads progress of others'; end if;
+  select count(*) into n from public.review_log where user_id<>adm;
+  if n <> 0 then raise exception 'FAIL: admin reads review_log of others'; end if;
+  select count(*) into n from public.reports;
+  if n <> 1 then raise exception 'FAIL: admin sees % reports', n; end if;
+  select count(*) into n from public.invites;
+  if n <> 1 then raise exception 'FAIL: admin sees % invites', n; end if;
+  select count(*) into n from public.profiles;
+  if n < 3 then raise exception 'FAIL: admin sees % profiles', n; end if;
+  insert into public.cards(law_id,kind,front,back,explanation,norm_ref) values (law,'wissen','x','x','x','x');
+  update public.cards set status='active' where id=c3;
+  update public.profiles set role='admin' where id=ub;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL: admin cannot change role'; end if;
+  reset role;
+
+  -- anon liest nichts
+  set local role anon;
+  foreach t in array array['profiles','categories','laws','cards','progress','review_log','reports','invites','password_resets'] loop
+    begin
+      execute format('select count(*) from public.%I', t) into n;
+      if n <> 0 then raise exception 'FAIL: anon reads %', t; end if;
+    exception when insufficient_privilege then null; end;
+  end loop;
+  begin
+    perform public.is_admin();
+    raise exception 'FAIL: anon can execute is_admin';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.sync_reviews('[]'::jsonb);
+    raise exception 'FAIL: anon can execute sync_reviews';
+  exception when insufficient_privilege then null; end;
+  reset role;
+
+  raise exception 'RLS OK (rolled back)';
+end $$;
