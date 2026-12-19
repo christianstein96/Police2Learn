@@ -16,13 +16,17 @@ function fakeServer() {
     reviews: [] as Review[],
     reports: [] as { card_id: string; user_id: string; text: string }[],
     failReviews: false,
+    deletedCards: new Set<string>(),
     cardSinceCalls: [] as (string | null)[],
   };
   const backend: SyncBackend = {
     async getUserId() { return 'u1'; },
-    async insertReport(card_id, user_id, text) { s.reports.push({ card_id, user_id, text }); },
+    async insertReport(card_id, user_id, text) {
+      if (s.deletedCards.has(card_id)) throw Object.assign(new Error('fk'), { code: '23503' });
+      s.reports.push({ card_id, user_id, text }); },
     async syncReviews(rs) {
       if (s.failReviews) throw new Error('offline');
+      if (rs.some(r => s.deletedCards.has(r.card_id))) throw Object.assign(new Error('fk'), { code: '23503' });
       for (const r of [...rs].sort((a, b) => a.reviewed_at.localeCompare(b.reviewed_at))) {
         if (!s.reviews.some(x => x.client_id === r.client_id)) s.reviews.push(r);
         const p = s.progress.find(x => x.card_id === r.card_id);
@@ -117,5 +121,42 @@ describe('offline sync', () => {
     expect(await syncAll({ ...backend, insertReport: async () => { throw new Error('net'); } })).toEqual({ ok: false });
     expect(await db.pendingReports.count()).toBe(1);
     expect(await db.pendingReviews.count()).toBe(1);
+  });
+
+  it('drops pending report for a card deleted on the server and still pushes reviews', async () => {
+    const { s, backend } = fakeServer();
+    s.deletedCards.add('gone');
+    await queueReport('gone', 'x');
+    await recordAnswer('A', true, new Date('2026-12-15T10:00:00Z'));
+    expect((await syncAll(backend)).ok).toBe(true);
+    expect(await db.pendingReports.count()).toBe(0);
+    expect(s.reviews).toHaveLength(1);
+  });
+
+  it('drops pending reviews for deleted cards and retries the rest', async () => {
+    const { s, backend } = fakeServer();
+    s.cards = [card('A', '2026-12-01T00:00:00.000Z')];
+    s.deletedCards.add('gone');
+    await recordAnswer('gone', true, new Date('2026-12-15T10:00:00Z'));
+    await recordAnswer('A', true, new Date('2026-12-15T11:00:00Z'));
+    expect((await syncAll(backend)).ok).toBe(true);
+    expect(await db.pendingReviews.count()).toBe(0);
+    expect(s.reviews.map(r => r.card_id)).toEqual(['A']);
+  });
+
+  it('overlapping syncAll calls send each report once', async () => {
+    const { s, backend } = fakeServer();
+    await queueReport('k1', 'x');
+    const [a, b] = await Promise.all([syncAll(backend), syncAll(backend)]);
+    expect(a.ok && b.ok).toBe(true);
+    expect(s.reports).toHaveLength(1);
+  });
+
+  it('does not re-store a card with a pending report', async () => {
+    const { s, backend } = fakeServer();
+    s.cards = [card('k1', '2026-12-01T00:00:00.000Z')];
+    await queueReport('k1', 'x');
+    await syncAll({ ...backend, insertReport: async () => { throw new Error('net'); } });
+    expect(await db.cards.get('k1')).toBeUndefined();
   });
 });

@@ -21,10 +21,10 @@ export interface SyncBackend {
 const PAGE = 1000;
 
 function supabaseBackend(client: SupabaseClient): SyncBackend {
-  const fail = (e: { message: string } | null) => {
-    if (e) throw new Error(e.message);
+  const fail = (e: { message: string; code?: string } | null) => {
+    if (e) throw Object.assign(new Error(e.message), { code: e.code });
   };
-  async function all<T>(build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>): Promise<T[]> {
+  async function all<T>(build: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string; code?: string } | null }>): Promise<T[]> {
     const out: T[] = [];
     for (let from = 0; ; from += PAGE) {
       const { data, error } = await build(from, from + PAGE - 1);
@@ -101,21 +101,45 @@ export async function queueReport(cardId: string, text: string): Promise<void> {
   });
 }
 
-async function runSync(b: SyncBackend): Promise<void> {
-  // 1. reports (deleted only after successful send)
+const isMissingCard = (e: unknown) => (e as { code?: string } | null)?.code === '23503';
+
+async function runSync(b: SyncBackend): Promise<boolean> {
+  let clean = true;
+
+  // 1. reports: deleted only after successful send; a report for a card deleted on the server is dropped;
+  //    other failures keep the report but do not block the review push
   const reports = await db.pendingReports.toArray();
   if (reports.length > 0) {
-    const userId = await b.getUserId();
-    for (const r of reports) {
-      await b.insertReport(r.card_id, userId, r.text);
-      await db.pendingReports.delete(r.id!);
+    try {
+      const userId = await b.getUserId();
+      for (const r of reports) {
+        try {
+          await b.insertReport(r.card_id, userId, r.text);
+          await db.pendingReports.delete(r.id!);
+        } catch (e) {
+          if (isMissingCard(e)) await db.pendingReports.delete(r.id!);
+          else clean = false;
+        }
+      }
+    } catch {
+      clean = false;
     }
   }
 
   // 2. reviews (deleted only after sync_reviews succeeded; only those that were sent)
-  const pending = await db.pendingReviews.toArray();
+  let pending = await db.pendingReviews.toArray();
   if (pending.length > 0) {
-    await b.syncReviews(pending);
+    try {
+      await b.syncReviews(pending);
+    } catch (e) {
+      if (!isMissingCard(e)) throw e;
+      // a card was deleted on the server: drop reviews for cards that are no longer active, retry once
+      const active = new Set(await b.fetchActiveCardIds());
+      const stale = pending.filter(r => !active.has(r.card_id));
+      await db.pendingReviews.bulkDelete(stale.map(r => r.client_id));
+      pending = pending.filter(r => active.has(r.card_id));
+      if (pending.length > 0) await b.syncReviews(pending);
+    }
     await db.pendingReviews.bulkDelete(pending.map(r => r.client_id));
   }
 
@@ -126,14 +150,15 @@ async function runSync(b: SyncBackend): Promise<void> {
   const active = new Set(activeIds);
   const localIds = (await db.cards.toCollection().primaryKeys()) as string[];
   const gone = localIds.filter(id => !active.has(id));
-  const toStore = changed.filter(c => c.status === 'active');
   let maxSeen = since;
   for (const c of changed) if (!maxSeen || c.updated_at > maxSeen) maxSeen = c.updated_at;
 
   // 4. progress and review days
   const [serverProgress, days] = await Promise.all([b.fetchProgress(), b.fetchReviewDays()]);
 
-  await db.transaction('rw', [db.categories, db.laws, db.cards, db.progress, db.reviewDays, db.meta], async () => {
+  await db.transaction('rw', [db.categories, db.laws, db.cards, db.progress, db.reviewDays, db.meta, db.pendingReports], async () => {
+    const reported = new Set((await db.pendingReports.toArray()).map(r => r.card_id));
+    const toStore = changed.filter(c => c.status === 'active' && !reported.has(c.id));
     await db.categories.clear();
     await db.categories.bulkPut(categories);
     await db.laws.clear();
@@ -147,15 +172,26 @@ async function runSync(b: SyncBackend): Promise<void> {
     }
     await db.reviewDays.bulkPut(days.map(day => ({ day })));
   });
+  return clean;
 }
 
-export async function syncAll(client: SupabaseClient | SyncBackend): Promise<{ ok: boolean }> {
-  try {
-    await runSync(toBackend(client));
-    return { ok: true };
-  } catch {
-    return { ok: false };
-  }
+let inFlight: Promise<{ ok: boolean }> | null = null;
+
+/** Never throws. Overlapping calls share one run (single-flight). */
+export function syncAll(client: SupabaseClient | SyncBackend): Promise<{ ok: boolean }> {
+  if (inFlight) return inFlight;
+  const run = (async () => {
+    try {
+      return { ok: await runSync(toBackend(client)) };
+    } catch (e) {
+      console.warn('sync failed', e);
+      return { ok: false };
+    } finally {
+      inFlight = null;
+    }
+  })();
+  inFlight = run;
+  return run;
 }
 
 /** Sync on app start and whenever the browser comes back online. Returns an unsubscribe function. */
