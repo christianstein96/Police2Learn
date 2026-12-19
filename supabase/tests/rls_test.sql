@@ -156,6 +156,24 @@ begin
   if n <> 1 then raise exception 'FAIL: admin cannot change role'; end if;
   reset role;
 
+  -- Owner ohne JWT-Claims (execute_sql / SQL-Editor / service_role) darf Rolle ändern
+  perform set_config('request.jwt.claims', '', true);
+  update public.profiles set role='admin' where id=ua;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL: owner without claims cannot change role'; end if;
+  select role into v from public.profiles where id=ua;
+  if v <> 'admin' then raise exception 'FAIL: owner role change not applied'; end if;
+  update public.profiles set role='learner' where id=ua;
+
+  -- Learner darf sich weiterhin nicht selbst befördern (nach Owner-Update erneut)
+  perform set_config('request.jwt.claims', json_build_object('sub',ua,'role','authenticated')::text, true);
+  set local role authenticated;
+  begin
+    update public.profiles set role='admin' where id=ua;
+    raise exception 'FAIL: learner could set own role (after 0003)';
+  exception when insufficient_privilege then null; end;
+  reset role;
+
   -- anon liest nichts
   set local role anon;
   foreach t in array array['profiles','categories','laws','cards','progress','review_log','reports','invites','password_resets'] loop
