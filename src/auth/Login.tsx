@@ -1,3 +1,47 @@
+import { useState, type FormEvent } from 'react';
+import { supabase } from '../lib/supabase';
+import { GENERIC_ERROR } from './invoke';
+import './auth.css';
+
 export default function Login() {
-  return <h1>Anmelden</h1>;
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function onSubmit(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+      if (err) {
+        const status = (err as { status?: number }).status;
+        setError(status && status >= 500 ? GENERIC_ERROR : 'E-Mail oder Passwort falsch');
+      }
+      // Erfolg: Auth-Zustand in App leitet weiter.
+    } catch {
+      setError(GENERIC_ERROR);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main>
+      <h1>Anmelden</h1>
+      <form className="auth-form" onSubmit={onSubmit} noValidate>
+        <label>
+          E-Mail
+          <input type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <label>
+          Passwort
+          <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+        </label>
+        {error && <p role="alert" className="form-error">{error}</p>}
+        <button type="submit" disabled={busy}>Anmelden</button>
+      </form>
+    </main>
+  );
 }

@@ -1,0 +1,6 @@
+.auth-form { display: flex; flex-direction: column; gap: 0.75rem; max-width: 24rem; margin: 1rem auto; padding: 0 1rem; }
+.auth-form label { display: flex; flex-direction: column; gap: 0.25rem; font-weight: 600; }
+.auth-form input { font: inherit; padding: 0.6rem; min-height: 44px; }
+.auth-form button { font: inherit; padding: 0.7rem; min-height: 44px; }
+.auth-form .field-hint, .auth-form .form-error { color: #b00020; font-weight: 400; font-size: 0.9rem; }
+.auth-form .form-success { color: #1b5e20; }

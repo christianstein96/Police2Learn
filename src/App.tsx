@@ -10,6 +10,7 @@ import SessionSetup from './pages/SessionSetup';
 import LearnSession from './pages/Session';
 import Summary from './pages/Summary';
 import Admin from './admin/Admin';
+import { registerSyncTriggers } from './offline/sync';
 
 function useAuth() {
   const [session, setSession] = useState<Session | null>(null);
@@ -31,6 +32,13 @@ function useAuth() {
       data.subscription.unsubscribe();
     };
   }, []);
+
+  const signedIn = !!session;
+  useEffect(() => {
+    if (!signedIn) return;
+    const unsubscribe = registerSyncTriggers(supabase);
+    return () => unsubscribe();
+  }, [signedIn]);
 
   return { session, loading };
 }
