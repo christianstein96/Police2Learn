@@ -15,6 +15,15 @@
 2. Teil 2: Erstbestand 300–450 Karten aus offiziellen Texten, direkt in Supabase eingespielt (nicht ins Repository).
 3. Teil 3: Tägliche Änderungsprüfung der Normen (Supabase-Job) und täglicher Claude-Auftrag (neue Gesetze, Meldungen, geänderte Normen).
 
+## Infrastruktur (festgelegt beim Start der Umsetzung)
+
+- Supabase-Projekt **Police2Learn**, Ref `ncxluhrsnjvjgcbgijzr`, Region `eu-central-1` (Frankfurt), URL `https://ncxluhrsnjvjgcbgijzr.supabase.co`.
+- Client-Schlüssel: der **Legacy-Anon-Key** (JWT) dieses Projekts (über Supabase-Tool `get_publishable_keys`, Eintrag `id: anon`) in `.env.production` als `VITE_SUPABASE_ANON_KEY`.
+- **Alle Datenbank- und Function-Arbeiten laufen über die Supabase-MCP-Tools** (`apply_migration`, `execute_sql`, `deploy_edge_function`, `get_advisors`). Die Management-API per curl und ein Service-Role-Key stehen **nicht** zur Verfügung. `scripts/apply-sql.mjs` entfällt; SQL-Dateien liegen trotzdem im Repo und werden mit genau ihrem Inhalt über `apply_migration` angewendet.
+- Tabellen im Schema `public` werden **nicht** automatisch freigegeben angenommen: `0001_schema.sql` macht `revoke all on all tables in schema public from anon, authenticated` und vergibt dann gezielt `grant` an `authenticated` (nie an `anon`); Funktionen: `revoke execute … from public, anon`, `grant execute … to authenticated`.
+- Repository `christianstein96/Police2Learn`, Arbeit direkt auf `main` (vom Auftraggeber so verlangt), Pages-Pfad `/Police2Learn/`.
+- Deaktivieren der offenen Registrierung macht der Auftraggeber im Dashboard (Authentication → Sign In / Providers → „Allow new users to sign up“ aus); geprüft in Task 13.
+
 ## Global Constraints
 
 - Oberflächensprache Deutsch, mobil zuerst.
@@ -28,7 +37,7 @@
 - Lernstand privat: kein Nutzer (auch Admin nicht) liest `progress`/`review_log` anderer.
 - Gemeldete Karte wird sofort ausgeblendet (`status = 'hidden_report'`).
 - Karteninhalte liegen nur in Supabase; im Repository nur eindeutig als Testkarten erkennbare Platzhalter.
-- Supabase-Region EU. Anon-Key und URL sind öffentlich und dürfen in `.env.production`; Service-Role-Key nie ins Repository.
+- Supabase-Region `eu-central-1`. Anon-Key und URL sind öffentlich und dürfen in `.env.production`; Service-Role-Key nie ins Repository.
 - Zeitzone für Tage (Fälligkeit, Serie): `Europe/Berlin`.
 
 ## Review Focus
@@ -53,8 +62,9 @@ supabase/seed_testkarten.sql        Kategorien/Gesetze aus Spec + 2 Testkarten j
 supabase/functions/redeem-invite/index.ts
 supabase/functions/redeem-reset/index.ts
 supabase/functions/admin-delete-user/index.ts
-scripts/apply-sql.mjs               SQL über Supabase Management API ausführen
-scripts/smoke.mjs                   Ende-zu-Ende-Prüfung gegen echtes Projekt
+supabase/tests/rls_test.sql         RLS-Prüfung (Transaktion mit Rollback)
+supabase/tests/smoke_setup.sql, smoke_cleanup.sql
+scripts/smoke.mjs                   HTTP-Prüfung der Edge Functions
 src/main.tsx, src/App.tsx           Router, Auth-Guard
 src/lib/supabase.ts                 Client
 src/lib/types.ts                    gemeinsame Typen
@@ -110,14 +120,14 @@ export interface SessionResult { reviews: Review[]; startedAt: string; endedAt: 
 
 ### Task 2: Datenbankschema, RLS und RPC
 
-**Files:** Create: `supabase/migrations/0001_schema.sql`, `supabase/migrations/0002_rpc.sql`, `supabase/seed_testkarten.sql`, `scripts/apply-sql.mjs`, `scripts/smoke.mjs`
+**Files:** Create: `supabase/migrations/0001_schema.sql`, `supabase/migrations/0002_rpc.sql`, `supabase/seed_testkarten.sql`, `supabase/tests/rls_test.sql`
 
 **Interfaces:**
 - Produces (Tabellen): `profiles(id uuid pk → auth.users on delete cascade, display_name text not null, role text check in ('admin','learner') default 'learner')`; `categories(id, name, sort)`; `laws(id, category_id, short_name unique, full_name, status default 'active', sort)`; `cards(id, law_id, kind, front, back, explanation, norm_ref, status default 'active', updated_at default now())`; `progress(user_id, card_id, box int 1–5, due_on date, last_reviewed_at timestamptz, pk(user_id, card_id))`; `review_log(client_id uuid pk, user_id, card_id, known bool, reviewed_at timestamptz)`; `reports(id, card_id, user_id, text, status check in ('open','fixed','rejected') default 'open', resolution text, seen_by_admin bool default false, created_at)`; `invites(token uuid pk default gen_random_uuid(), label text, created_by, created_at, used_by, used_at)`; `password_resets(token uuid pk, user_id, created_at, expires_at default now()+interval '7 days', used_at)`.
 - Produces (Funktionen): `is_admin() returns bool`; `sync_reviews(reviews jsonb) returns void`; `my_review_days() returns setof date`.
 - Trigger: `cards.updated_at` bei Update auf `now()`; nach Insert in `reports` → zugehörige Karte `status = 'hidden_report'`, `updated_at = now()`.
 
-- [ ] **Step 1:** `scripts/apply-sql.mjs <file>`: liest Datei, `POST https://api.supabase.com/v1/projects/$SUPABASE_REF/database/query` mit `{query}`; gibt Fehler aus und beendet mit Code 1.
+- [ ] **Step 1: Failing test** `supabase/tests/rls_test.sql`: ein Skript, das in einer Transaktion zwei Testnutzer direkt in `auth.users` (+ `profiles`, einer `admin`) anlegt, per `set local role authenticated` und `set_config('request.jwt.claims', '{"sub":"<uuid>","role":"authenticated"}', true)` die Nutzer wechselt, die Prüfungen aus Step 6 als `DO`-Blöcke mit `raise exception 'FAIL: …'` ausführt, am Ende `select 'RLS OK'` und `rollback`. Ausführen per `execute_sql` → schlägt fehl (Tabellen fehlen).
 - [ ] **Step 2:** `0001_schema.sql` schreiben. RLS auf allen Tabellen:
   - `categories`, `laws`: select für `authenticated`; insert/update/delete nur `is_admin()`.
   - `cards`: select für `authenticated` wenn `status = 'active'` oder `is_admin()`; schreiben nur `is_admin()`.
@@ -127,20 +137,20 @@ export interface SessionResult { reviews: Review[]; startedAt: string; endedAt: 
   - `invites`, `password_resets`: nur `is_admin()`.
 - [ ] **Step 3:** `0002_rpc.sql`: `sync_reviews` (security invoker): für jedes Element `insert into review_log … on conflict (client_id) do nothing`; `insert into progress … on conflict (user_id, card_id) do update … where excluded.last_reviewed_at > progress.last_reviewed_at`. `my_review_days`: `select distinct (reviewed_at at time zone 'Europe/Berlin')::date from review_log where user_id = auth.uid()`.
 - [ ] **Step 4:** `seed_testkarten.sql`: die 7 Oberkategorien und Gesetze aus Spec 5.1 (Reihenfolge wie dort), pro Gesetz 1 Wissens- und 1 Fallkarte mit Text „Testkarte – wird ersetzt“.
-- [ ] **Step 5:** Alle drei Dateien anwenden; Auth-Konfiguration per `PATCH /v1/projects/$SUPABASE_REF/config/auth` mit `{"disable_signup": true}`.
-- [ ] **Step 6: Smoke-Test Teil A** in `scripts/smoke.mjs` (nutzt Service-Role-Key aus Umgebungsvariable, nie im Repo): legt zwei Testnutzer an (Admin, Learner), prüft:
+- [ ] **Step 5:** Die drei Dateien per `apply_migration` (Namen `0001_schema`, `0002_rpc`, `seed_testkarten`) anwenden.
+- [ ] **Step 6: Prüfungen in `rls_test.sql`** (zwei Testnutzer: Admin, Learner A, plus Learner B):
   - Learner sieht nur `active`-Karten; Insert in `cards` schlägt fehl.
   - Learner A liest keine `progress`-Zeilen von B.
   - `sync_reviews` zweimal mit gleicher `client_id` → eine `review_log`-Zeile; älteres `reviewed_at` überschreibt neueres `progress` nicht.
   - Insert in `reports` → Karte `hidden_report`, Learner sieht sie nicht mehr.
-  - Öffentliche Registrierung (`auth.signUp`) schlägt fehl.
-  Am Ende Testnutzer löschen.
-- [ ] **Step 7:** `node scripts/smoke.mjs` → alle Prüfungen „OK“.
+  - Learner liest keine `invites`, `password_resets`, fremden `profiles`; kann eigene `role` nicht auf `admin` setzen.
+  - Rolle `anon` liest aus keiner Tabelle etwas.
+- [ ] **Step 7:** `rls_test.sql` per `execute_sql` → Ergebnis „RLS OK“; danach `get_advisors` (security) ohne Befunde der Stufe ERROR.
 - [ ] **Step 8: Commit** `git commit -m "Datenbankschema, RLS, Sync-RPC"`
 
 ### Task 3: Edge Functions für Einladung, Passwort, Nutzer entfernen
 
-**Files:** Create: `supabase/functions/redeem-invite/index.ts`, `supabase/functions/redeem-reset/index.ts`, `supabase/functions/admin-delete-user/index.ts`; Modify: `scripts/smoke.mjs`
+**Files:** Create: `supabase/functions/redeem-invite/index.ts`, `supabase/functions/redeem-reset/index.ts`, `supabase/functions/admin-delete-user/index.ts`, `scripts/smoke.mjs`, `supabase/tests/smoke_setup.sql`, `supabase/tests/smoke_cleanup.sql`
 
 **Interfaces:**
 - `POST redeem-invite {token, display_name, email, password}` → `200 {ok:true}` | `400 {error:'invite_invalid'|'invite_used'|'password_too_short'|'email_taken'}`. Legt Nutzer mit `email_confirm: true` an, Profil `learner`, setzt `used_by/used_at` (atomar: `update invites set used_at=now() … where token=$1 and used_at is null returning *`, sonst `invite_used`).
@@ -148,10 +158,10 @@ export interface SessionResult { reviews: Review[]; startedAt: string; endedAt: 
 - `POST admin-delete-user {user_id}` mit Admin-JWT → `200` | `403`. Löscht Auth-Nutzer (Kaskade).
 - Mindestlänge Passwort: 8 Zeichen.
 
-- [ ] **Step 1: Smoke-Test Teil B** ergänzen: Einladung anlegen, einlösen → Login klappt; erneut einlösen → `invite_used`; Reset-Token erzeugen, einlösen → Login mit neuem Passwort; zweimal → `reset_used`; `admin-delete-user` als Learner → 403, als Admin → Nutzer weg.
-- [ ] **Step 2:** `node scripts/smoke.mjs` → Teil B FAIL (Funktionen fehlen).
-- [ ] **Step 3:** Drei Funktionen implementieren (Service-Role-Client innerhalb der Funktion), deployen über Management API bzw. `npx supabase functions deploy`.
-- [ ] **Step 4:** `node scripts/smoke.mjs` → alle OK.
+- [ ] **Step 1: Smoke-Test** `scripts/smoke.mjs` (nur HTTP mit URL + Anon-Key aus `.env.production`, keine Geheimnisse): nutzt feste Tokens, die `smoke_setup.sql` anlegt (zwei Einladungen mit festen UUIDs; Test-E-Mails `smoke-admin@example.test`, `smoke-learner@example.test`). Ablauf: beide Einladungen einlösen → Login klappt; erste Einladung erneut → `invite_used`. Danach (Zwischenschritt per `execute_sql`, im Skript als Pause mit Hinweis oder über zweiten Aufruf `node scripts/smoke.mjs phase2`): Admin-Nutzer auf `admin` setzen und Reset-Token mit fester UUID für den Learner anlegen. Phase 2: Reset einlösen → Login mit neuem Passwort; zweimal → `reset_used`; `admin-delete-user` als Learner → 403, als Admin → 200 und Login des Learners schlägt fehl. `smoke_cleanup.sql` löscht alle `@example.test`-Nutzer und Smoke-Tokens.
+- [ ] **Step 2:** Setup per `execute_sql`, `node scripts/smoke.mjs` → FAIL (Funktionen fehlen).
+- [ ] **Step 3:** Drei Funktionen implementieren (Service-Role-Client innerhalb der Funktion über die von Supabase gesetzten Umgebungsvariablen `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`), deployen per `deploy_edge_function`: `redeem-invite` und `redeem-reset` mit `verify_jwt: false` (sie prüfen ihr Token selbst), `admin-delete-user` mit `verify_jwt: true` und eigener Admin-Prüfung. CORS-Header für Browser-Aufrufe.
+- [ ] **Step 4:** Cleanup, Setup, `node scripts/smoke.mjs` (beide Phasen) → alle OK, danach Cleanup.
 - [ ] **Step 5: Commit** `git commit -m "Einladung, Passwort-Reset, Nutzer entfernen"`
 
 ### Task 4: Lernlogik (Karteikasten, Reihenfolge, Serie, Uhr)
@@ -277,7 +287,7 @@ export interface SessionResult { reviews: Review[]; startedAt: string; endedAt: 
 
 **Files:** Create: `scripts/e2e.mjs`
 
-- [ ] **Step 1:** Auftraggeber-Konto als Admin anlegen: Einladung per Service-Role erzeugen, Auftraggeber löst sie selbst ein; danach `update profiles set role='admin'`.
+- [ ] **Step 1:** Auftraggeber-Konto als Admin anlegen: Einladung per `execute_sql` erzeugen, Auftraggeber löst sie selbst ein; danach `update profiles set role='admin'`. Prüfen, dass `auth.signUp` mit Anon-Key abgelehnt wird (Auftraggeber hat Registrierung deaktiviert).
 - [ ] **Step 2:** Push auf `main`, GitHub Pages aktivieren (Quelle: GitHub Actions); Workflow grün.
 - [ ] **Step 3:** `scripts/e2e.mjs` (Playwright, Handy-Viewport „iPhone 13“) gegen die veröffentlichte URL mit temporärem Testnutzer: Einladung einlösen → Session (Verkehrsrecht, 5 Min, Mix) → 2 Karten bewerten → Fehler melden → Auswertung zeigt 2 Karten → Netz trennen (`context.setOffline(true)`) → neu laden, App startet, Session möglich → wieder online → `progress` auf Server enthält die Offline-Bewertung. Testnutzer und Testmeldung danach löschen.
 - [ ] **Step 4:** `node scripts/e2e.mjs` → „E2E OK“.
