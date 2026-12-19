@@ -9,7 +9,7 @@ import Home from './pages/Home';
 import SessionSetup from './pages/SessionSetup';
 import LearnSession from './pages/Session';
 import Summary from './pages/Summary';
-import Admin from './admin/Admin';
+import AdminLayout from './admin/AdminLayout';
 import { registerSyncTriggers } from './offline/sync';
 
 function useAuth() {
@@ -60,7 +60,7 @@ export default function App() {
         <Route path="/session/neu" element={guard(<SessionSetup />)} />
         <Route path="/session" element={guard(<LearnSession />)} />
         <Route path="/auswertung" element={guard(<Summary />)} />
-        <Route path="/admin/*" element={guard(<Admin />)} />
+        <Route path="/admin/*" element={guard(<AdminLayout />)} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </HashRouter>
