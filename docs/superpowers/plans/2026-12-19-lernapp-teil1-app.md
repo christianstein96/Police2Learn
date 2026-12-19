@@ -272,7 +272,7 @@ export interface SessionResult { reviews: Review[]; startedAt: string; endedAt: 
   - Liste: offene Einladungen (Label, erstellt am, „Zurückziehen“) und Nutzer (Name, E-Mail, über Einladung „<Label>“, registriert am). Kein Lernstand sichtbar.
   - Pro Nutzer „Passwort-Link erstellen“ → Link `#/passwort/<token>` mit WhatsApp-Text „Hier ist dein Link zum Zurücksetzen des Passworts (7 Tage gültig, nur einmal nutzbar): <link>“.
   - „Entfernen“ mit Bestätigung → `admin-delete-user`; eigener Admin-Eintrag nicht entfernbar.
-- [ ] **Step 2:** FAIL → **Step 3:** implementieren (E-Mail-Anzeige über RPC `admin_list_users()` security definer, nur wenn `is_admin()`; in `0003_admin.sql`) → **Step 4:** PASS.
+- [ ] **Step 2:** FAIL → **Step 3:** implementieren (E-Mail-Anzeige über RPC `admin_list_users()` security definer, nur wenn `is_admin()`; in `supabase/migrations/0004_admin.sql`, angewendet per `apply_migration`) → **Step 4:** PASS.
 - [ ] **Step 5: Commit** `git commit -m "Admin: Nutzer und Einladungen"`
 
 ### Task 12: Admin – Kategorien und Gesetze
