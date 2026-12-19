@@ -72,7 +72,6 @@ export default function Users() {
       if (u.error || i.error) throw u.error ?? i.error;
       setUsers((u.data ?? []) as AdminUser[]);
       setInvites((i.data ?? []) as OpenInvite[]);
-      setError(null);
     } catch {
       setError(GENERIC_ERROR);
     }
@@ -104,9 +103,17 @@ export default function Users() {
   };
 
   const withdraw = async (token: string) => {
-    const { error: err } = await supabase.from('invites').delete().eq('token', token);
-    if (err) setError(GENERIC_ERROR);
-    else setError(null);
+    const { data, error: err } = await supabase
+      .from('invites')
+      .delete()
+      .eq('token', token)
+      .is('used_at', null)
+      .select('token');
+    if (err) {
+      setError(GENERIC_ERROR);
+      return;
+    }
+    setError(data && data.length > 0 ? null : 'Einladung wurde bereits verwendet.');
     void load();
   };
 

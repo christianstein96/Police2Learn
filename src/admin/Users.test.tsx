@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   invoked: [] as { name: string; body: Record<string, unknown> }[],
   invokeResult: null as string | null,
   n: 0,
+  failDelete: false,
 }));
 
 vi.mock('../auth/invoke', () => ({
@@ -39,8 +40,10 @@ vi.mock('../lib/supabase', () => {
       }
       if (del) {
         h.deletes.push({ table, filters: [...filters] });
+        if (h.failDelete) return { data: null, error: new Error('fail') };
+        const gone = h.tables[table].filter(matches);
         h.tables[table] = h.tables[table].filter((r) => !matches(r));
-        return { data: null, error: null };
+        return { data: gone.map((r) => ({ token: r.token })), error: null };
       }
       return { data: h.tables[table].filter(matches).map((r) => ({ ...r })), error: null };
     };
@@ -81,6 +84,7 @@ beforeEach(() => {
   h.invoked = [];
   h.invokeResult = null;
   h.n = 0;
+  h.failDelete = false;
 });
 
 describe('Users', () => {
@@ -117,8 +121,29 @@ describe('Users', () => {
   it('withdraws an open invite', async () => {
     render(<Users />);
     await userEvent.click(await screen.findByRole('button', { name: 'Zurückziehen' }));
-    await waitFor(() => expect(h.deletes[0]).toMatchObject({ table: 'invites', filters: [['token', 'open1']] }));
+    await waitFor(() => expect(h.deletes[0]).toMatchObject({ table: 'invites', filters: [['token', 'open1'], ['used_at', null]] }));
     await waitFor(() => expect(screen.queryByText('Max')).toBeNull());
+  });
+
+  it('keeps the error visible when withdrawing fails', async () => {
+    h.failDelete = true;
+    render(<Users />);
+    await userEvent.click(await screen.findByRole('button', { name: 'Zurückziehen' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Fehler');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+  });
+
+  it('does not delete an invite used meanwhile and says so', async () => {
+    render(<Users />);
+    const btn = await screen.findByRole('button', { name: 'Zurückziehen' });
+    h.tables.invites[0].used_at = '2026-12-19T09:00:00Z';
+    await userEvent.click(btn);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Einladung wurde bereits verwendet.');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByRole('alert')).toHaveTextContent('Einladung wurde bereits verwendet.');
+    expect(h.tables.invites).toHaveLength(1);
+    expect(h.deletes[0].filters).toContainEqual(['used_at', null]);
   });
 
   it('creates a password link with WhatsApp text', async () => {
