@@ -49,6 +49,34 @@ beforeEach(() => {
 });
 
 describe('Login', () => {
+  async function submitLogin() {
+    renderAt('/login');
+    const u = userEvent.setup();
+    await u.type(screen.getByLabelText('E-Mail'), 'a@b.de');
+    await u.type(screen.getByLabelText('Passwort'), 'irgendwas');
+    await u.click(screen.getByRole('button', { name: 'Anmelden' }));
+  }
+  const GENERIC = 'Es ist ein Fehler aufgetreten. Bitte später erneut versuchen.';
+
+  it('zeigt generische Meldung bei Netzwerkfehler (status 0)', async () => {
+    signIn.mockResolvedValue({ error: { name: 'AuthRetryableFetchError', message: 'Failed to fetch', status: 0 } });
+    await submitLogin();
+    expect(await screen.findByText(GENERIC)).toBeInTheDocument();
+    expect(screen.queryByText('E-Mail oder Passwort falsch')).not.toBeInTheDocument();
+  });
+
+  it('zeigt generische Meldung ohne Status', async () => {
+    signIn.mockResolvedValue({ error: { message: 'boom' } });
+    await submitLogin();
+    expect(await screen.findByText(GENERIC)).toBeInTheDocument();
+  });
+
+  it('zeigt generische Meldung bei 5xx', async () => {
+    signIn.mockResolvedValue({ error: { name: 'AuthApiError', message: 'down', status: 503 } });
+    await submitLogin();
+    expect(await screen.findByText(GENERIC)).toBeInTheDocument();
+  });
+
   it('zeigt Fehler bei falschem Passwort', async () => {
     signIn.mockResolvedValue({ error: { message: 'Invalid login credentials', status: 400 } });
     renderAt('/login');

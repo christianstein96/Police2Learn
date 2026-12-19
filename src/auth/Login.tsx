@@ -16,8 +16,10 @@ export default function Login() {
     try {
       const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
       if (err) {
-        const status = (err as { status?: number }).status;
-        setError(status && status >= 500 ? GENERIC_ERROR : 'E-Mail oder Passwort falsch');
+        const { status, name } = err as { status?: number; name?: string };
+        const credentialsRejected =
+          name !== 'AuthRetryableFetchError' && typeof status === 'number' && status >= 400 && status < 500;
+        setError(credentialsRejected ? 'E-Mail oder Passwort falsch' : GENERIC_ERROR);
       }
       // Erfolg: Auth-Zustand in App leitet weiter.
     } catch {
