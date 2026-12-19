@@ -1,0 +1,155 @@
+import 'fake-indexeddb/auto';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import LearnSession from './Session';
+import { db } from '../offline/db';
+import { queueReport, recordAnswer, syncAll } from '../offline/sync';
+import { todayBerlin } from '../learning/leitner';
+
+vi.mock('../lib/supabase', () => ({ supabase: { tag: 'sb' } }));
+vi.mock('../offline/sync', () => ({
+  recordAnswer: vi.fn(),
+  queueReport: vi.fn(),
+  syncAll: vi.fn().mockResolvedValue({ ok: true }),
+}));
+
+const card = (id: string, over: Record<string, unknown> = {}) => ({
+  id, law_id: 'l1', kind: 'wissen' as const, front: `Frage ${id}`, back: `Antwort ${id}`,
+  explanation: `Erklärung ${id}`, norm_ref: `§ ${id}`, status: 'active' as const, updated_at: '2026-01-01', ...over,
+});
+
+function Summary() {
+  const loc = useLocation();
+  const r = (loc.state as { result: { reviews: unknown[] } } | null)?.result;
+  return <p data-testid="summary">{r ? `reviews:${r.reviews.length}` : 'none'}</p>;
+}
+
+function renderSession(state?: unknown) {
+  return render(
+    <MemoryRouter initialEntries={[{ pathname: '/session', state }]}>
+      <Routes>
+        <Route path="/session" element={<LearnSession />} />
+        <Route path="/session/neu" element={<p>SETUP</p>} />
+        <Route path="/auswertung" element={<Summary />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
+
+const config = { lawIds: ['l1'], minutes: 5, format: 'mix' as const };
+
+async function seed(cards: ReturnType<typeof card>[]) {
+  await Promise.all([db.cards.clear(), db.progress.clear()]);
+  await db.cards.bulkPut(cards);
+}
+
+beforeEach(() => {
+  sessionStorage.clear();
+  vi.mocked(recordAnswer).mockReset().mockImplementation(async (cardId, known) => ({
+    client_id: `r-${cardId}`, card_id: cardId, known, reviewed_at: 'x', box: 1, due_on: 'y',
+  }));
+  vi.mocked(queueReport).mockReset().mockResolvedValue(undefined);
+  vi.mocked(syncAll).mockClear();
+});
+afterEach(() => { vi.useRealTimers(); });
+
+describe('Session', () => {
+  it('redirects to setup without config', async () => {
+    renderSession();
+    expect(await screen.findByText('SETUP')).toBeInTheDocument();
+  });
+
+  it('accepts config from sessionStorage after reload', async () => {
+    await seed([card('a')]);
+    sessionStorage.setItem('sessionConfig', JSON.stringify(config));
+    renderSession();
+    expect(await screen.findByText('Frage a')).toBeInTheDocument();
+  });
+
+  it('shows front and kind, reveals answer, rates and moves on', async () => {
+    await seed([card('a'), card('b', { kind: 'fall' })]);
+    renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    const first = screen.queryByText('Frage a') ? 'a' : 'b';
+    const second = first === 'a' ? 'b' : 'a';
+    expect(screen.getByText(first === 'a' ? 'Wissen' : 'Fall')).toBeInTheDocument();
+    expect(screen.queryByText(`Antwort ${first}`)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    expect(screen.getByText(`Antwort ${first}`)).toBeInTheDocument();
+    expect(screen.getByText(`§ ${first}`)).toBeInTheDocument();
+    expect(screen.getByText(`Erklärung ${first}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    await screen.findByText(`Frage ${second}`);
+    expect(recordAnswer).toHaveBeenCalledWith(first, true);
+    expect(screen.getByText('Lernhilfe – maßgeblich ist der Gesetzestext.')).toBeInTheDocument();
+  });
+
+  it('filters by lawIds before building the queue', async () => {
+    await seed([card('a'), card('x', { law_id: 'other' })]);
+    renderSession({ config });
+    await screen.findByText('Frage a');
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Nicht gewusst' }));
+    expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:1');
+  });
+
+  it('empty queue goes straight to summary and syncs', async () => {
+    await seed([]);
+    renderSession({ config });
+    expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:0');
+    expect(syncAll).toHaveBeenCalled();
+    expect(JSON.parse(sessionStorage.getItem('lastSessionResult')!).reviews).toEqual([]);
+  });
+
+  it('cardIds: exactly those cards in that order, only existing active ones', async () => {
+    await seed([card('a'), card('b'), card('c', { status: 'hidden_report' }), card('d')]);
+    renderSession({ config, cardIds: ['d', 'c', 'zzz', 'a'] });
+    await screen.findByText('Frage d');
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    await screen.findByText('Frage a');
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:2');
+  });
+
+  it('timer counts down mm:ss; expiry with covered card shows banner, then summary after rating', async () => {
+    await seed([card('a'), card('b')]);
+    await db.progress.clear();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    renderSession({ config: { ...config, minutes: 1 } });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    expect(screen.getByLabelText('Restzeit')).toHaveTextContent('01:00');
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(screen.getByLabelText('Restzeit')).toHaveTextContent('00:59');
+    await act(async () => { vi.advanceTimersByTime(59_000); });
+    expect(screen.getByLabelText('Restzeit')).toHaveTextContent('00:00');
+    expect(screen.getByText('Zeit abgelaufen – Karte noch beenden')).toBeInTheDocument();
+    // card still usable
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    await waitFor(() => expect(screen.getByTestId('summary')).toHaveTextContent('reviews:1'));
+  });
+
+  it('report: required text, queues report, thanks, skips card without counting', async () => {
+    await seed([card('a'), card('b')]);
+    renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    const first = screen.queryByText('Frage a') ? 'a' : 'b';
+    const second = first === 'a' ? 'b' : 'a';
+    fireEvent.click(screen.getByRole('button', { name: 'Fehler melden' }));
+    const send = screen.getByRole('button', { name: 'Senden' });
+    expect(send).toBeDisabled();
+    const ta = screen.getByRole('textbox');
+    expect(ta).toHaveAttribute('maxlength', '1000');
+    fireEvent.change(ta, { target: { value: 'Tippfehler' } });
+    fireEvent.click(send);
+    await screen.findByText(`Frage ${second}`);
+    expect(queueReport).toHaveBeenCalledWith(first, 'Tippfehler');
+    expect(screen.getByText('Danke, die Karte wird geprüft.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:1');
+  });
+});
