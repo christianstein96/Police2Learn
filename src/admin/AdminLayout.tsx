@@ -3,6 +3,7 @@ import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import Reports from './Reports';
 import CardEditor from './CardEditor';
+import Users from './Users';
 
 type State = 'loading' | 'admin' | 'forbidden' | 'error';
 
@@ -53,7 +54,7 @@ export default function AdminLayout() {
         <Route index element={<Reports />} />
         <Route path="meldungen" element={<Reports />} />
         <Route path="karte/:id" element={<CardEditor />} />
-        <Route path="nutzer" element={<h1>Nutzer</h1>} />
+        <Route path="nutzer" element={<Users />} />
         <Route path="gesetze" element={<h1>Gesetze</h1>} />
       </Routes>
     </main>
