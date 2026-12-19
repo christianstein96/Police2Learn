@@ -31,6 +31,8 @@ function formatTime(ms: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+const SAVE_ERROR = 'Speichern fehlgeschlagen, bitte nochmal versuchen.';
+
 const bigBtn: React.CSSProperties = { minHeight: 56, fontSize: '1.1rem', borderRadius: 8, border: '1px solid #1565c0', background: '#fff' };
 
 export default function LearnSession() {
@@ -45,6 +47,9 @@ export default function LearnSession() {
   const [revealed, setRevealed] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
   const [remaining, setRemaining] = useState<number | null>(null);
 
   const clockRef = useRef<ReturnType<typeof createSessionClock> | null>(null);
@@ -115,18 +120,35 @@ export default function LearnSession() {
   }
 
   async function answer(known: boolean) {
-    if (!current) return;
-    const review = await recordAnswer(current.id, known);
-    reviewsRef.current = [...reviewsRef.current, review];
-    advance();
+    if (!current || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const review = await recordAnswer(current.id, known);
+      reviewsRef.current = [...reviewsRef.current, review];
+      advance();
+    } catch {
+      setError(SAVE_ERROR);
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   }
 
   async function sendReport(text: string) {
-    if (!current) return;
-    await queueReport(current.id, text);
-    setReporting(false);
-    setNotice('Danke, die Karte wird geprüft.');
-    advance();
+    if (!current || busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await queueReport(current.id, text); // rejects -> ReportDialog shows the error
+      setReporting(false);
+      setNotice('Danke, die Karte wird geprüft.');
+      advance();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
   }
 
   if (!config) return <Navigate to="/session/neu" replace />;
@@ -140,6 +162,7 @@ export default function LearnSession() {
       </div>
       {expired && <p role="status" style={{ background: '#fff3cd', padding: 8 }}>Zeit abgelaufen – Karte noch beenden</p>}
       {notice && <p role="status">{notice}</p>}
+      {error && <p role="alert">{error}</p>}
 
       <section style={{ margin: '16px 0' }}>
         <p style={{ fontSize: '1.2rem', whiteSpace: 'pre-wrap' }}>{current.front}</p>
@@ -159,8 +182,8 @@ export default function LearnSession() {
         </button>
       ) : (
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" onClick={() => void answer(false)} style={{ ...bigBtn, flex: 1, borderColor: '#c62828' }}>Nicht gewusst</button>
-          <button type="button" onClick={() => void answer(true)} style={{ ...bigBtn, flex: 1, borderColor: '#2e7d32' }}>Gewusst</button>
+          <button type="button" onClick={() => void answer(false)} disabled={busy} style={{ ...bigBtn, flex: 1, borderColor: '#c62828' }}>Nicht gewusst</button>
+          <button type="button" onClick={() => void answer(true)} disabled={busy} style={{ ...bigBtn, flex: 1, borderColor: '#2e7d32' }}>Gewusst</button>
         </div>
       )}
 

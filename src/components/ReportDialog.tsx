@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 export const MAX_REPORT_LENGTH = 1000;
 
@@ -10,14 +10,21 @@ interface Props {
 export default function ReportDialog({ onSend, onCancel }: Props) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const busyRef = useRef(false);
   const trimmed = text.trim();
 
   async function send() {
-    if (!trimmed || busy) return;
+    if (!trimmed || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
+    setError('');
     try {
       await onSend(trimmed);
+    } catch {
+      setError('Speichern fehlgeschlagen, bitte nochmal versuchen.');
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
   }
@@ -31,6 +38,7 @@ export default function ReportDialog({ onSend, onCancel }: Props) {
         <textarea id="report-text" value={text} maxLength={MAX_REPORT_LENGTH} rows={5}
           onChange={e => setText(e.target.value)} style={{ width: '100%', boxSizing: 'border-box', marginTop: 8 }} />
         <small>{text.length}/{MAX_REPORT_LENGTH}</small>
+        {error && <p role="alert">{error}</p>}
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button type="button" onClick={onCancel} style={{ flex: 1, padding: 12 }}>Abbrechen</button>
           <button type="button" onClick={() => void send()} disabled={!trimmed || busy} style={{ flex: 1, padding: 12 }}>Senden</button>

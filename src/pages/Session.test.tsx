@@ -152,4 +152,52 @@ describe('Session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
     expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:1');
   });
+
+  it('double tap on Gewusst records exactly one review and does not skip a card', async () => {
+    await seed([card('a'), card('b'), card('c')]);
+    let release!: () => void;
+    vi.mocked(recordAnswer).mockImplementation(async (cardId, known) => {
+      await new Promise<void>(r => { release = r; });
+      return { client_id: `r-${cardId}`, card_id: cardId, known, reviewed_at: 'x', box: 1, due_on: 'y' };
+    });
+    renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    const btn = screen.getByRole('button', { name: 'Gewusst' });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(recordAnswer).toHaveBeenCalledTimes(1);
+    await act(async () => { release(); });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    await act(async () => { release(); });
+    await screen.findByRole('button', { name: 'Aufdecken' }); // third card still reached
+  });
+
+  it('recordAnswer failure shows error, keeps card usable', async () => {
+    await seed([card('a')]);
+    vi.mocked(recordAnswer).mockRejectedValueOnce(new Error('db'));
+    renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Speichern fehlgeschlagen, bitte nochmal versuchen.');
+    expect(screen.getByText('Frage a')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:1');
+  });
+
+  it('queueReport failure keeps dialog open with error', async () => {
+    await seed([card('a')]);
+    vi.mocked(queueReport).mockRejectedValueOnce(new Error('db'));
+    renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    fireEvent.click(screen.getByRole('button', { name: 'Fehler melden' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'x' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Senden' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Speichern fehlgeschlagen, bitte nochmal versuchen.');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Senden' })).toBeEnabled();
+  });
 });
