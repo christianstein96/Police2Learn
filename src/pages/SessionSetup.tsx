@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { liveQuery } from 'dexie';
 import { db } from '../offline/db';
 import type { Category, FormatChoice, Law, SessionConfig } from '../lib/types';
 
@@ -19,23 +20,25 @@ const bigButton = (active: boolean): React.CSSProperties => ({
 
 export default function SessionSetup() {
   const navigate = useNavigate();
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [laws, setLaws] = useState<Law[]>([]);
+  const [catalogue, setCatalogue] = useState<{ categories: Category[]; laws: Law[] } | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [minutes, setMinutes] = useState<number | null>(10);
   const [custom, setCustom] = useState('');
   const [format, setFormat] = useState<FormatChoice>('mix');
 
   useEffect(() => {
-    let active = true;
-    (async () => {
+    const sub = liveQuery(async () => {
       const [c, l] = await Promise.all([db.categories.toArray(), db.laws.toArray()]);
-      if (!active) return;
-      setCategories(c.sort((a, b) => a.sort - b.sort));
-      setLaws(l.filter(x => x.status === 'active').sort((a, b) => a.sort - b.sort));
-    })();
-    return () => { active = false; };
+      return {
+        categories: c.sort((a, b) => a.sort - b.sort),
+        laws: l.filter(x => x.status === 'active').sort((a, b) => a.sort - b.sort),
+      };
+    }).subscribe({ next: setCatalogue, error: () => undefined });
+    return () => sub.unsubscribe();
   }, []);
+  const categories = catalogue?.categories ?? [];
+  const laws = catalogue?.laws ?? [];
+  const noContent = catalogue != null && !categories.some(c => laws.some(l => l.category_id === c.id));
 
   const customInvalid = custom !== '' && !/^\d+$/.test(custom.trim())
     ? true
@@ -71,6 +74,7 @@ export default function SessionSetup() {
     <main style={{ maxWidth: 480, margin: '0 auto', padding: 16 }}>
       <h1>Neue Session</h1>
       <h2 style={{ fontSize: '1.1rem' }}>Inhalt</h2>
+      {noContent && <p>Inhalte werden geladen – bitte kurz mit dem Internet verbinden.</p>}
       {categories.map(cat => {
         const catLaws = laws.filter(l => l.category_id === cat.id);
         if (catLaws.length === 0) return null;

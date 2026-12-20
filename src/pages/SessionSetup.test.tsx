@@ -84,4 +84,18 @@ describe('SessionSetup', () => {
     await user.click(screen.getByRole('button', { name: 'Start' }));
     await waitFor(() => expect(JSON.parse(screen.getByTestId('state').textContent!).minutes).toBe(45));
   });
+
+  it('shows hint when no content is loaded yet and updates when sync stores laws', async () => {
+    await Promise.all([db.categories.clear(), db.laws.clear()]);
+    render(
+      <MemoryRouter initialEntries={['/session/neu']}>
+        <Routes><Route path="/session/neu" element={<SessionSetup />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Inhalte werden geladen – bitte kurz mit dem Internet verbinden.')).toBeInTheDocument();
+    await db.categories.bulkPut([{ id: 'c1', name: 'Strafrecht', sort: 1 }]);
+    await db.laws.bulkPut([{ id: 'l1', category_id: 'c1', short_name: 'StGB', full_name: 'Strafgesetzbuch', status: 'active', sort: 1 }]);
+    expect(await screen.findByRole('checkbox', { name: 'StGB' })).toBeInTheDocument();
+    expect(screen.queryByText(/Inhalte werden geladen/)).toBeNull();
+  });
 });
