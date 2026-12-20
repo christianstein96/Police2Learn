@@ -1,10 +1,13 @@
 import 'fake-indexeddb/auto';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Home from './Home';
 import { db } from '../offline/db';
 import { supabase } from '../lib/supabase';
 import { todayBerlin, addDays } from '../learning/leitner';
+import { syncAll } from '../offline/sync';
+
+vi.mock('../offline/sync', () => ({ syncAll: vi.fn() }));
 
 const mocks = vi.hoisted(() => ({
   role: 'learner' as string | null,
@@ -36,7 +39,7 @@ const card = (id: string, law_id: string, status: 'active' | 'hidden_report' = '
 });
 
 async function seed() {
-  await Promise.all([db.categories.clear(), db.laws.clear(), db.cards.clear(), db.progress.clear(), db.reviewDays.clear()]);
+  await Promise.all([db.categories.clear(), db.laws.clear(), db.cards.clear(), db.progress.clear(), db.reviewDays.clear(), db.pendingReviews.clear(), db.pendingReports.clear()]);
   await db.categories.bulkPut([{ id: 'c1', name: 'Strafrecht', sort: 1 }, { id: 'c2', name: 'Polizeirecht', sort: 2 }]);
   await db.laws.bulkPut([
     { id: 'l1', category_id: 'c1', short_name: 'StGB', full_name: 'StGB', status: 'active', sort: 1 },
@@ -56,7 +59,8 @@ async function seed() {
 describe('Home', () => {
   beforeEach(async () => {
     mocks.role = 'learner'; mocks.roleError = false; mocks.count = 2; mocks.countError = false;
-    mocks.signOut.mockReset();
+    mocks.signOut.mockReset().mockResolvedValue({ error: null });
+    vi.mocked(syncAll).mockReset().mockResolvedValue({ ok: true });
     window.location.hash = '';
     await seed();
   });
@@ -119,9 +123,42 @@ describe('Home', () => {
     expect(screen.queryByRole('link', { name: /Verwaltung/ })).not.toBeInTheDocument();
   });
 
-  it('signs out', async () => {
+  it('signs out after syncing', async () => {
+    const order: string[] = [];
+    vi.mocked(syncAll).mockImplementation(async () => { order.push('sync'); return { ok: true }; });
+    mocks.signOut.mockImplementation(async () => { order.push('signOut'); return { error: null }; });
+    const confirm = vi.spyOn(window, 'confirm');
     render(<Home />);
-    (await screen.findByRole('button', { name: 'Abmelden' })).click();
-    expect(mocks.signOut).toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Abmelden' }));
+    await waitFor(() => expect(mocks.signOut).toHaveBeenCalled());
+    expect(order).toEqual(['sync', 'signOut']);
+    expect(confirm).not.toHaveBeenCalled();
+    confirm.mockRestore();
+  });
+
+  it('warns about reviews that could not be sent and lets the learner cancel', async () => {
+    vi.mocked(syncAll).mockResolvedValue({ ok: false });
+    await db.pendingReviews.add({ client_id: 'r1', card_id: 'k1', known: true, reviewed_at: 'x', box: 2, due_on: 'y' });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    render(<Home />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Abmelden' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[0][0]).toMatch('Es gibt noch nicht übertragene Bewertungen');
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Abmelden' }));
+    await waitFor(() => expect(mocks.signOut).toHaveBeenCalled());
+    confirm.mockRestore();
+  });
+
+  it('falls back to local sign-out and shows an error if that fails too', async () => {
+    mocks.signOut.mockResolvedValueOnce({ error: new Error('offline') });
+    render(<Home />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Abmelden' }));
+    await waitFor(() => expect(mocks.signOut).toHaveBeenCalledWith({ scope: 'local' }));
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    mocks.signOut.mockReset().mockResolvedValue({ error: new Error('kaputt') });
+    fireEvent.click(screen.getByRole('button', { name: 'Abmelden' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Abmelden fehlgeschlagen');
   });
 });

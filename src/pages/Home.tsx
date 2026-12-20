@@ -4,6 +4,7 @@ import { db } from '../offline/db';
 import { supabase } from '../lib/supabase';
 import { computeStreak } from '../learning/streak';
 import { todayBerlin } from '../learning/leitner';
+import { syncAll } from '../offline/sync';
 
 interface CategoryStats { id: string; name: string; boxes: [number, number, number, number, number]; neu: number }
 interface HomeData { stats: CategoryStats[]; streak: number }
@@ -76,9 +77,38 @@ function useAdmin(): { isAdmin: boolean; openReports: number | null } {
   return state;
 }
 
+const UNSENT_WARNING = 'Es gibt noch nicht übertragene Bewertungen. Sie gehen verloren, wenn sich auf diesem Gerät jemand anderes anmeldet. Trotzdem abmelden?';
+
+function useSignOut() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function signOut() {
+    setBusy(true);
+    setError('');
+    try {
+      await syncAll(supabase);
+      const unsent = (await db.pendingReviews.count()) + (await db.pendingReports.count());
+      if (unsent > 0 && !window.confirm(UNSENT_WARNING)) return;
+      const { error: globalError } = await supabase.auth.signOut();
+      if (globalError) {
+        // offline or server trouble: at least sign out on this device
+        const { error: localError } = await supabase.auth.signOut({ scope: 'local' });
+        if (localError) throw localError;
+      }
+    } catch {
+      setError('Abmelden fehlgeschlagen, bitte nochmal versuchen.');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return { signOut, busy, error };
+}
+
 export default function Home() {
   const data = useHomeData();
   const { isAdmin, openReports } = useAdmin();
+  const signOut = useSignOut();
 
   return (
     <main style={{ maxWidth: 480, margin: '0 auto', padding: 16 }}>
@@ -109,7 +139,8 @@ export default function Home() {
         </a>
       )}
       <p><small>Lernhilfe – maßgeblich ist der Gesetzestext.</small></p>
-      <button type="button" onClick={() => { void supabase.auth.signOut(); }}>Abmelden</button>
+      {signOut.error && <p role="alert">{signOut.error}</p>}
+      <button type="button" onClick={() => { void signOut.signOut(); }} disabled={signOut.busy}>Abmelden</button>
     </main>
   );
 }
