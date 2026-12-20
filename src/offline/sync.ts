@@ -14,11 +14,14 @@ export interface SyncBackend {
   fetchActiveCardIds(): Promise<string[]>;
   /** Full rows with updated_at > since (all if null), ascending by updated_at. */
   fetchCardsSince(since: string | null): Promise<Card[]>;
+  /** Full active rows for the given ids. */
+  fetchCardsByIds(ids: string[]): Promise<Card[]>;
   fetchProgress(): Promise<Progress[]>;
   fetchReviewDays(): Promise<string[]>;
 }
 
 const PAGE = 1000;
+const ID_CHUNK = 100;
 
 function supabaseBackend(client: SupabaseClient): SyncBackend {
   const fail = (e: { message: string; code?: string } | null) => {
@@ -61,6 +64,16 @@ function supabaseBackend(client: SupabaseClient): SyncBackend {
         if (since) q = q.gt('updated_at', since);
         return q.order('updated_at').order('id').range(a, b);
       }),
+    async fetchCardsByIds(ids) {
+      const out: Card[] = [];
+      for (let i = 0; i < ids.length; i += ID_CHUNK) {
+        const chunk = ids.slice(i, i + ID_CHUNK);
+        const { data, error } = await client.from('cards').select('*').eq('status', 'active').in('id', chunk);
+        fail(error);
+        out.push(...((data ?? []) as Card[]));
+      }
+      return out;
+    },
     fetchProgress: () =>
       all<Progress>((a, b) => client.from('progress').select('card_id, box, due_on, last_reviewed_at').order('card_id').range(a, b)),
     async fetchReviewDays() {
@@ -152,13 +165,19 @@ async function runSync(b: SyncBackend): Promise<boolean> {
   const gone = localIds.filter(id => !active.has(id));
   let maxSeen = since;
   for (const c of changed) if (!maxSeen || c.updated_at > maxSeen) maxSeen = c.updated_at;
+  // backfill: active on the server, missing locally, not covered by the delta and not reported by this learner
+  const localSet = new Set(localIds);
+  const changedIds = new Set(changed.map(c => c.id));
+  const reportedBefore = new Set((await db.pendingReports.toArray()).map(r => r.card_id));
+  const missing = activeIds.filter(id => !localSet.has(id) && !changedIds.has(id) && !reportedBefore.has(id));
+  const backfilled = missing.length > 0 ? await b.fetchCardsByIds(missing) : [];
 
   // 4. progress and review days
   const [serverProgress, days] = await Promise.all([b.fetchProgress(), b.fetchReviewDays()]);
 
   await db.transaction('rw', [db.categories, db.laws, db.cards, db.progress, db.reviewDays, db.meta, db.pendingReports], async () => {
     const reported = new Set((await db.pendingReports.toArray()).map(r => r.card_id));
-    const toStore = changed.filter(c => c.status === 'active' && !reported.has(c.id));
+    const toStore = [...changed, ...backfilled].filter(c => c.status === 'active' && !reported.has(c.id));
     await db.categories.clear();
     await db.categories.bulkPut(categories);
     await db.laws.clear();

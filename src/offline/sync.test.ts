@@ -18,6 +18,7 @@ function fakeServer() {
     failReviews: false,
     deletedCards: new Set<string>(),
     cardSinceCalls: [] as (string | null)[],
+    byIdCalls: [] as string[][],
   };
   const backend: SyncBackend = {
     async getUserId() { return 'u1'; },
@@ -40,6 +41,10 @@ function fakeServer() {
     async fetchCardsSince(since) {
       s.cardSinceCalls.push(since);
       return s.cards.filter(c => c.status === 'active' && (!since || c.updated_at > since));
+    },
+    async fetchCardsByIds(ids) {
+      s.byIdCalls.push([...ids]);
+      return s.cards.filter(c => c.status === 'active' && ids.includes(c.id));
     },
     async fetchProgress() { return s.progress.map(p => ({ ...p })); },
     async fetchReviewDays() { return [...new Set(s.reviews.map(r => r.reviewed_at.slice(0, 10)))]; },
@@ -158,5 +163,22 @@ describe('offline sync', () => {
     await queueReport('k1', 'x');
     await syncAll({ ...backend, insertReport: async () => { throw new Error('net'); } });
     expect(await db.cards.get('k1')).toBeUndefined();
+  });
+
+  it('backfills active cards missing locally that the delta does not return', async () => {
+    const { s, backend } = fakeServer();
+    s.cards = [card('k1', '2026-12-01T00:00:00.000Z'), card('k2', '2026-12-01T00:00:01.000Z'), card('k3', '2026-12-01T00:00:02.000Z')];
+    await syncAll(backend);
+    // k1 vanished locally (e.g. old report resolved, card reactivated without newer updated_at); k3 has a pending report
+    await db.cards.delete('k1');
+    await queueReport('k3', 'x');
+    s.byIdCalls = [];
+    await syncAll({ ...backend, insertReport: async () => { throw new Error('net'); } });
+    expect(s.byIdCalls).toEqual([['k1']]);
+    expect((await db.cards.toArray()).map(c => c.id).sort()).toEqual(['k1', 'k2']);
+    // nothing missing -> no by-id fetch
+    s.byIdCalls = [];
+    await syncAll({ ...backend, insertReport: async () => { throw new Error('net'); } });
+    expect(s.byIdCalls).toEqual([]);
   });
 });
