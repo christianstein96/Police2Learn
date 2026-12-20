@@ -15,6 +15,7 @@ Deno.serve(async (req) => {
 
   let b: Record<string, unknown>;
   try { b = await req.json(); } catch { return json({ error: 'reset_invalid' }, 400); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return json({ error: 'reset_invalid' }, 400);
   const token = typeof b.token === 'string' ? b.token.trim() : '';
   const password = typeof b.password === 'string' ? b.password : '';
 

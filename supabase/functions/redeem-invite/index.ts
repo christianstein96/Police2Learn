@@ -15,6 +15,7 @@ Deno.serve(async (req) => {
 
   let b: Record<string, unknown>;
   try { b = await req.json(); } catch { return json({ error: 'invite_invalid' }, 400); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return json({ error: 'invite_invalid' }, 400);
   const token = typeof b.token === 'string' ? b.token.trim() : '';
   const displayName = typeof b.display_name === 'string' ? b.display_name.trim() : '';
   const email = typeof b.email === 'string' ? b.email.trim() : '';

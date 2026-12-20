@@ -26,6 +26,7 @@ Deno.serve(async (req) => {
 
   let b: Record<string, unknown>;
   try { b = await req.json(); } catch { return json({ error: 'invalid_request' }, 400); }
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return json({ error: 'invalid_request' }, 400);
   const userId = typeof b.user_id === 'string' ? b.user_id : '';
   if (!UUID.test(userId)) return json({ error: 'invalid_request' }, 400);
   if (userId === u.user.id) return json({ error: 'cannot_delete_self' }, 400);
