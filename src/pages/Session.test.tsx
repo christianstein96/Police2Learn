@@ -200,4 +200,25 @@ describe('Session', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Senden' })).toBeEnabled();
   });
+
+  it('report cannot be sent while an answer is still being saved', async () => {
+    await seed([card('a'), card('b')]);
+    let release!: () => void;
+    vi.mocked(recordAnswer).mockImplementation(async (cardId, known) => {
+      await new Promise<void>(r => { release = r; });
+      return { client_id: `r-${cardId}`, card_id: cardId, known, reviewed_at: 'x', box: 1, due_on: 'y' };
+    });
+    renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fehler melden' }));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'x' } });
+    const send = screen.getByRole('button', { name: 'Senden' });
+    expect(send).toBeDisabled();
+    fireEvent.click(send);
+    expect(queueReport).not.toHaveBeenCalled();
+    await act(async () => { release(); });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Senden' })).toBeEnabled());
+  });
 });

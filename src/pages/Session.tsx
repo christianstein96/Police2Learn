@@ -136,7 +136,8 @@ export default function LearnSession() {
   }
 
   async function sendReport(text: string) {
-    if (!current || busyRef.current) return;
+    // reject instead of returning: the dialog must not treat a refused send as success
+    if (!current || busyRef.current) throw new Error('busy');
     busyRef.current = true;
     setBusy(true);
     try {
@@ -191,7 +192,7 @@ export default function LearnSession() {
       </p>
       <p><small>Lernhilfe – maßgeblich ist der Gesetzestext.</small></p>
 
-      {reporting && <ReportDialog onSend={sendReport} onCancel={() => setReporting(false)} />}
+      {reporting && <ReportDialog onSend={sendReport} onCancel={() => setReporting(false)} blocked={busy} />}
     </main>
   );
 }

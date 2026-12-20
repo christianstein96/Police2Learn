@@ -5,9 +5,11 @@ export const MAX_REPORT_LENGTH = 1000;
 interface Props {
   onSend: (text: string) => void | Promise<void>;
   onCancel: () => void;
+  /** e.g. while the session is still saving an answer */
+  blocked?: boolean;
 }
 
-export default function ReportDialog({ onSend, onCancel }: Props) {
+export default function ReportDialog({ onSend, onCancel, blocked = false }: Props) {
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -15,7 +17,7 @@ export default function ReportDialog({ onSend, onCancel }: Props) {
   const trimmed = text.trim();
 
   async function send() {
-    if (!trimmed || busyRef.current) return;
+    if (!trimmed || blocked || busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
     setError('');
@@ -41,7 +43,7 @@ export default function ReportDialog({ onSend, onCancel }: Props) {
         {error && <p role="alert">{error}</p>}
         <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button type="button" onClick={onCancel} style={{ flex: 1, padding: 12 }}>Abbrechen</button>
-          <button type="button" onClick={() => void send()} disabled={!trimmed || busy} style={{ flex: 1, padding: 12 }}>Senden</button>
+          <button type="button" onClick={() => void send()} disabled={!trimmed || busy || blocked} style={{ flex: 1, padding: 12 }}>Senden</button>
         </div>
       </div>
     </div>
