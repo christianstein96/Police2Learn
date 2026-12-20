@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
+import { useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { GENERIC_ERROR } from './invoke';
 import './auth.css';
 
 export default function Login() {
+  const notice = (useLocation().state as { notice?: string } | null)?.notice;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -19,7 +21,8 @@ export default function Login() {
         const { status, name } = err as { status?: number; name?: string };
         const credentialsRejected =
           name !== 'AuthRetryableFetchError' && typeof status === 'number' && status >= 400 && status < 500;
-        setError(credentialsRejected ? 'E-Mail oder Passwort falsch' : GENERIC_ERROR);
+        if (status === 429) setError('Zu viele Versuche, bitte kurz warten.');
+        else setError(credentialsRejected ? 'E-Mail oder Passwort falsch' : GENERIC_ERROR);
       }
       // Erfolg: Auth-Zustand in App leitet weiter.
     } catch {
@@ -32,6 +35,7 @@ export default function Login() {
   return (
     <main>
       <h1>Anmelden</h1>
+      {notice && <p className="form-success" role="status">{notice}</p>}
       <form className="auth-form" onSubmit={onSubmit} noValidate>
         <label>
           E-Mail

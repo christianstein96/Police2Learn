@@ -77,6 +77,13 @@ describe('Login', () => {
     expect(await screen.findByText(GENERIC)).toBeInTheDocument();
   });
 
+  it('zeigt Hinweis bei zu vielen Versuchen (429)', async () => {
+    signIn.mockResolvedValue({ error: { name: 'AuthApiError', message: 'Request rate limit reached', status: 429 } });
+    await submitLogin();
+    expect(await screen.findByText('Zu viele Versuche, bitte kurz warten.')).toBeInTheDocument();
+    expect(screen.queryByText('E-Mail oder Passwort falsch')).not.toBeInTheDocument();
+  });
+
   it('zeigt Fehler bei falschem Passwort', async () => {
     signIn.mockResolvedValue({ error: { message: 'Invalid login credentials', status: 400 } });
     renderAt('/login');
@@ -172,5 +179,6 @@ describe('Passwort setzen', () => {
     renderAt('/passwort/tok');
     await fill('geheim123', 'geheim123');
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Anmelden' })).toBeInTheDocument());
+    expect(screen.getByRole('status')).toHaveTextContent('Passwort geändert – bitte anmelden.');
   });
 });

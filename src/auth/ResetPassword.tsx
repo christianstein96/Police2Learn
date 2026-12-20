@@ -39,7 +39,7 @@ export default function ResetPassword() {
         return;
       }
       setDone(true);
-      navigate('/login', { replace: true });
+      navigate('/login', { replace: true, state: { notice: 'Passwort geändert – bitte anmelden.' } });
     } catch {
       setError(GENERIC_ERROR);
     } finally {
