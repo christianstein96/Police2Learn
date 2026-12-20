@@ -128,7 +128,24 @@ begin
     insert into public.reports(card_id,user_id,text) values (c1,ub,'fremd');
     raise exception 'FAIL: report with foreign user_id';
   exception when insufficient_privilege then null; end;
+  -- 0005: Learner setzen keine Bearbeitungsfelder
+  begin
+    insert into public.reports(card_id,user_id,text,status) values (c1,ua,'x','fixed');
+    raise exception 'FAIL: learner could insert report with status fixed';
+  exception when insufficient_privilege then null; end;
+  begin
+    insert into public.reports(card_id,user_id,text,seen_by_admin) values (c1,ua,'x',true);
+    raise exception 'FAIL: learner could insert report with seen_by_admin';
+  exception when insufficient_privilege then null; end;
+  begin
+    insert into public.reports(card_id,user_id,text,resolution) values (c1,ua,'x','erledigt');
+    raise exception 'FAIL: learner could insert report with resolution';
+  exception when insufficient_privilege then null; end;
+  -- 0005: Meldung einer wegen Gesetzesänderung ausgeblendeten Karte überschreibt den Status nicht
+  insert into public.reports(card_id,user_id,text) values (c2,ua,'veraltet');
   reset role;
+  select status into v from public.cards where id=c2;
+  if v <> 'hidden_law_change' then raise exception 'FAIL: report changed hidden_law_change card to %', v; end if;
 
   select status, updated_at into v, ts from public.cards where id=c3;
   if v <> 'hidden_report' then raise exception 'FAIL: card status % after report', v; end if;
@@ -144,9 +161,9 @@ begin
   select count(*) into n from public.review_log where user_id<>adm;
   if n <> 0 then raise exception 'FAIL: admin reads review_log of others'; end if;
   select count(*) into n from public.reports;
-  if n <> 1 then raise exception 'FAIL: admin sees % reports', n; end if;
-  select count(*) into n from public.invites;
-  if n <> 1 then raise exception 'FAIL: admin sees % invites', n; end if;
+  if n <> 2 then raise exception 'FAIL: admin sees % reports', n; end if;
+  select count(*) into n from public.invites where label='x';
+  if n <> 1 then raise exception 'FAIL: admin sees % test invites', n; end if;
   select count(*) into n from public.profiles;
   if n < 3 then raise exception 'FAIL: admin sees % profiles', n; end if;
   insert into public.cards(law_id,kind,front,back,explanation,norm_ref) values (law,'wissen','x','x','x','x');
