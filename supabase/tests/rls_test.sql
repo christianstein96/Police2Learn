@@ -13,6 +13,7 @@ declare
   c1  uuid := '00000000-0000-0000-0000-0000000000e1'; -- active
   c2  uuid := '00000000-0000-0000-0000-0000000000e2'; -- hidden_law_change
   c3  uuid := '00000000-0000-0000-0000-0000000000e3'; -- active, wird gemeldet
+  nrm uuid := '00000000-0000-0000-0000-0000000000f1';
   n int;
   v text;
   ts timestamptz;
@@ -31,6 +32,9 @@ begin
     (c1,law,'wissen','f','b','e','n','active','2000-01-01'),
     (c2,law,'wissen','f','b','e','n','hidden_law_change','2000-01-01'),
     (c3,law,'fall','f','b','e','n','active','2000-01-01');
+  insert into public.norms(id,law_id,ref,source_url,text,text_hash) values
+    (nrm,law,'§ 1 ZZTEST','https://example.invalid/zz','Normtext','hash');
+  insert into public.card_norms(card_id,norm_id) values (c1,nrm);
   insert into public.invites(label) values ('x');
   insert into public.password_resets(user_id) values (ua);
 
@@ -63,6 +67,20 @@ begin
   update public.cards set front='hacked' where id=c1;
   get diagnostics n = row_count;
   if n <> 0 then raise exception 'FAIL: learner could update card'; end if;
+
+  -- norms / card_norms: nur Admin
+  select count(*) into n from public.norms;
+  if n <> 0 then raise exception 'FAIL: learner reads norms'; end if;
+  select count(*) into n from public.card_norms;
+  if n <> 0 then raise exception 'FAIL: learner reads card_norms'; end if;
+  begin
+    insert into public.norms(law_id,ref,source_url,text,text_hash) values (law,'§ 2 ZZTEST','u','t','h');
+    raise exception 'FAIL: learner could insert norm';
+  exception when insufficient_privilege then null; end;
+  begin
+    insert into public.card_norms(card_id,norm_id) values (c3,nrm);
+    raise exception 'FAIL: learner could insert card_norms';
+  exception when insufficient_privilege then null; end;
 
   -- sync_reviews: doppelte client_id
   perform public.sync_reviews(jsonb_build_array(jsonb_build_object(
@@ -156,6 +174,10 @@ begin
   set local role authenticated;
   select count(*) into n from public.cards where law_id=law;
   if n <> 3 then raise exception 'FAIL: admin sees % cards, expected 3', n; end if;
+  select count(*) into n from public.norms where law_id=law;
+  if n <> 1 then raise exception 'FAIL: admin sees % norms, expected 1', n; end if;
+  select count(*) into n from public.card_norms where norm_id=nrm;
+  if n <> 1 then raise exception 'FAIL: admin sees % card_norms, expected 1', n; end if;
   select count(*) into n from public.progress where user_id<>adm;
   if n <> 0 then raise exception 'FAIL: admin reads progress of others'; end if;
   select count(*) into n from public.review_log where user_id<>adm;
@@ -193,7 +215,7 @@ begin
 
   -- anon liest nichts
   set local role anon;
-  foreach t in array array['profiles','categories','laws','cards','progress','review_log','reports','invites','password_resets'] loop
+  foreach t in array array['profiles','categories','laws','cards','progress','review_log','reports','invites','password_resets','norms','card_norms'] loop
     begin
       execute format('select count(*) from public.%I', t) into n;
       if n <> 0 then raise exception 'FAIL: anon reads %', t; end if;
