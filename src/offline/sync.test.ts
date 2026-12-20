@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Card, Review } from '../lib/types';
 import { db } from './db';
-import { queueReport, recordAnswer, syncAll, type SyncBackend } from './sync';
+import { bindLocalUser, queueReport, recordAnswer, syncAll, type SyncBackend } from './sync';
 
 const card = (id: string, updated_at: string): Card => ({
   id, law_id: 'l1', kind: 'wissen', front: 'F', back: 'B', explanation: '', norm_ref: '', status: 'active', updated_at,
@@ -180,5 +180,39 @@ describe('offline sync', () => {
     s.byIdCalls = [];
     await syncAll({ ...backend, insertReport: async () => { throw new Error('net'); } });
     expect(s.byIdCalls).toEqual([]);
+  });
+
+  it('bindLocalUser keeps data for the same user and clears learning data on user switch', async () => {
+    const { s, backend } = fakeServer();
+    s.cards = [card('k1', '2026-12-01T00:00:00.000Z'), card('k2', '2026-12-01T00:00:01.000Z')];
+    await bindLocalUser('u1');
+    await syncAll({ ...backend, fetchReviewDays: async () => [] });
+    await recordAnswer('k1', true, new Date('2026-12-15T10:00:00Z'));
+    await queueReport('k2', 'x');
+    expect(await bindLocalUser('u1')).toBe(false);
+    expect(await db.pendingReviews.count()).toBe(1);
+    expect(await db.progress.count()).toBe(1);
+
+    expect(await bindLocalUser('u2')).toBe(true);
+    expect(await db.progress.count()).toBe(0);
+    expect(await db.pendingReviews.count()).toBe(0);
+    expect(await db.pendingReports.count()).toBe(0);
+    expect(await db.reviewDays.count()).toBe(0);
+    expect(await db.meta.get('lastCardSync')).toBeUndefined();
+    expect((await db.meta.get('userId'))?.value).toBe('u2');
+    // catalogue and cards stay
+    expect(await db.cards.count()).toBe(1);
+    expect(await db.laws.count()).toBe(1);
+    // next sync loads the full card set again (k2 was removed locally by the report of u1)
+    await syncAll(backend);
+    expect(s.cardSinceCalls.at(-1)).toBeNull();
+    expect(await db.cards.count()).toBe(2);
+  });
+
+  it('bindLocalUser claims existing data of an installation without owner', async () => {
+    await recordAnswer('k1', true, new Date('2026-12-15T10:00:00Z'));
+    expect(await bindLocalUser('u1')).toBe(false);
+    expect(await db.pendingReviews.count()).toBe(1);
+    expect((await db.meta.get('userId'))?.value).toBe('u1');
   });
 });

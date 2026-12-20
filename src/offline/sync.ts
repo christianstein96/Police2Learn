@@ -114,6 +114,26 @@ export async function queueReport(cardId: string, text: string): Promise<void> {
   });
 }
 
+/**
+ * Ties the local learning data to a user. When a different user signs in on this device, their
+ * predecessor's progress, pending reviews/reports, review days and the card sync cursor are dropped
+ * (catalogue and cards stay). An installation without owner (created before this check) is claimed
+ * as is. Returns true when data was cleared.
+ */
+export async function bindLocalUser(userId: string): Promise<boolean> {
+  return db.transaction('rw', [db.meta, db.progress, db.pendingReviews, db.pendingReports, db.reviewDays], async () => {
+    const owner = (await db.meta.get('userId'))?.value;
+    if (owner === userId) return false;
+    const switched = owner !== undefined;
+    if (switched) {
+      await Promise.all([db.progress.clear(), db.pendingReviews.clear(), db.pendingReports.clear(), db.reviewDays.clear()]);
+      await db.meta.delete('lastCardSync');
+    }
+    await db.meta.put({ key: 'userId', value: userId });
+    return switched;
+  });
+}
+
 const isMissingCard = (e: unknown) => (e as { code?: string } | null)?.code === '23503';
 
 async function runSync(b: SyncBackend): Promise<boolean> {

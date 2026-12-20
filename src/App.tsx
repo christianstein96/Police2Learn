@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import type { Session } from '@supabase/supabase-js';
-import { supabase } from './lib/supabase';
+import { isAuthRetryableFetchError, type AuthError, type Session } from '@supabase/supabase-js';
+import { AUTH_STORAGE_KEY, supabase } from './lib/supabase';
+import { readStoredSession } from './auth/storedSession';
 import Login from './auth/Login';
 import Invite from './auth/Invite';
 import ResetPassword from './auth/ResetPassword';
@@ -10,21 +11,44 @@ import SessionSetup from './pages/SessionSetup';
 import LearnSession from './pages/Session';
 import Summary from './pages/Summary';
 import AdminLayout from './admin/AdminLayout';
-import { registerSyncTriggers } from './offline/sync';
+import { bindLocalUser, registerSyncTriggers } from './offline/sync';
+
+/** offline: session only read from storage because its access token could not be refreshed. */
+interface AuthState { session: Session | null; offline: boolean }
+const SIGNED_OUT: AuthState = { session: null, offline: false };
+const RETRY_REFRESH_MS = 60_000;
+
+function resolveInitial(session: Session | null, error: AuthError | null): AuthState {
+  if (session) return { session, offline: false };
+  if (error || !navigator.onLine) {
+    const stored = readStoredSession(AUTH_STORAGE_KEY);
+    if (stored) return { session: stored, offline: true };
+  }
+  return SIGNED_OUT;
+}
+
+/** Definitive rejection (e.g. revoked refresh token), as opposed to network trouble or 5xx. */
+function isRejected(error: AuthError): boolean {
+  if (isAuthRetryableFetchError(error)) return false;
+  return error.status == null || (error.status >= 400 && error.status < 500);
+}
 
 function useAuth() {
-  const [session, setSession] = useState<Session | null>(null);
+  const [auth, setAuth] = useState<AuthState>(SIGNED_OUT);
   const [loading, setLoading] = useState(true);
+  const [boundUser, setBoundUser] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    supabase.auth.getSession().then(({ data }) => {
+    supabase.auth.getSession().then(({ data, error }) => {
       if (!active) return;
-      setSession(data.session);
+      setAuth(resolveInitial(data.session, error));
       setLoading(false);
     });
-    const { data } = supabase.auth.onAuthStateChange((_event, next) => {
-      setSession(next);
+    const { data } = supabase.auth.onAuthStateChange((event, next) => {
+      // the initial state comes from getSession() above (incl. the offline fallback)
+      if (event === 'INITIAL_SESSION') return;
+      setAuth(next && event !== 'SIGNED_OUT' ? { session: next, offline: false } : SIGNED_OUT);
       setLoading(false);
     });
     return () => {
@@ -33,14 +57,58 @@ function useAuth() {
     };
   }, []);
 
-  const signedIn = !!session;
+  // offline fallback: refresh the token as soon as we are online; a rejected refresh is a real sign-out
   useEffect(() => {
-    if (!signedIn) return;
+    if (!auth.offline) return;
+    let active = true;
+    let running = false;
+    const tryRefresh = async () => {
+      if (running || !navigator.onLine) return;
+      running = true;
+      try {
+        const { data, error } = await supabase.auth.refreshSession();
+        if (!active) return;
+        if (data.session) setAuth({ session: data.session, offline: false });
+        else if (error && isRejected(error)) {
+          await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+          if (active) setAuth(SIGNED_OUT);
+        }
+      } catch {
+        /* stay offline, retry later */
+      } finally {
+        running = false;
+      }
+    };
+    window.addEventListener('online', tryRefresh);
+    const timer = setInterval(tryRefresh, RETRY_REFRESH_MS);
+    void tryRefresh();
+    return () => {
+      active = false;
+      window.removeEventListener('online', tryRefresh);
+      clearInterval(timer);
+    };
+  }, [auth.offline]);
+
+  // local learning data belongs to one user: bind before anything reads or syncs it
+  const userId = auth.session?.user.id ?? null;
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    bindLocalUser(userId)
+      .catch(e => { console.warn('bindLocalUser failed', e); })
+      .then(() => { if (active) setBoundUser(userId); });
+    return () => { active = false; };
+  }, [userId]);
+
+  const bound = !!userId && boundUser === userId;
+  const syncing = bound && !auth.offline;
+  useEffect(() => {
+    if (!syncing) return;
     const unsubscribe = registerSyncTriggers(supabase);
     return () => unsubscribe();
-  }, [signedIn]);
+  }, [syncing]);
 
-  return { session, loading };
+  return { session: auth.session, loading: loading || (!!userId && !bound) };
 }
 
 export default function App() {
