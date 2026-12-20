@@ -104,4 +104,54 @@ describe('buildLoadSql', () => {
     expect(b).not.toContain('$load$')
     expect(b.startsWith('declare')).toBe(true)
   })
+
+  describe('Quoting-Sicherheit', () => {
+    /** Zerlegt `do <tag> … <tag>;` und prüft, dass innen kein Vorkommen des Tags liegt. */
+    const outerTag = (sql) => sql.match(/^do (\$[A-Za-z0-9_]*\$)\n/)[1]
+    const allTexts = (d) => [
+      d.law,
+      ...d.norms.flatMap((n) => [n.ref, n.source_url, n.text, n.text_hash]),
+      ...d.cards.flatMap((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]),
+    ]
+    const innerTags = (sql) => [...new Set(sql.match(/\$c[A-Za-z0-9_]*\$/g))]
+    /** Quote-sichere Prüfung: jeder Text steht genau einmal verbatim zwischen passenden Inner-Tags. */
+    function assertSafe(d) {
+      const sql = buildLoadSql(d)
+      const o = outerTag(sql)
+      const body = sql.slice(o.length + 4, sql.length - (o.length + 2)) // "do " + tag + "\n" … "\n" + tag + ";\n"
+      expect(sql.split(o).length - 1).toBe(2) // Tag kommt nur als Öffner und Schließer vor
+      expect(body).not.toContain(o)
+      for (const t of allTexts(d)) {
+        const cands = innerTags(sql).filter((tag) => body.includes(tag + t + tag))
+        expect(cands.length).toBeGreaterThan(0)
+        for (const tag of cands) expect(('$' + t + '$').includes(tag)).toBe(false)
+      }
+    }
+    it('Text mit $load$ beendet den äußeren Block nicht', () => {
+      const d = make()
+      d.cards[0].back = 'a $load$ b'
+      assertSafe(d)
+      expect(outerTag(buildLoadSql(d))).not.toBe('$load$')
+    })
+    it('Text endend auf $c und beginnend mit c$', () => {
+      const d = make()
+      d.cards[0].back = 'x $c'
+      d.cards[1].back = 'c$ y'
+      d.cards[2].explanation = '$c'
+      d.cards[3].front = 'c$'
+      assertSafe(d)
+    })
+    it('Tag-Wahl, wenn nur norms[].text den Tag enthält', () => {
+      const d = make()
+      d.norms[0].text = TEXT + ' $c$ und $c1$ und $load$'
+      d.norms[0].text_hash = hashNormText(d.norms[0].text)
+      assertSafe(d)
+    })
+    it('Text mit ‚$‘ am Rand und viele Tag-Kollisionen', () => {
+      const d = make()
+      d.cards[0].back = '$c$ $c1$ $c2$ $c3$ $'
+      d.cards[1].back = '$'
+      assertSafe(d)
+    })
+  })
 })

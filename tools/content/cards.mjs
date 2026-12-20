@@ -94,11 +94,16 @@ export function validateLawFile(data) {
   return errors
 }
 
-/** Wählt ein Dollar-Quoting-Tag, das in keinem Text vorkommt. */
-function pickTag(texts) {
+/**
+ * Wählt ein Dollar-Quoting-Tag `$<prefix>$`, `$<prefix>1$`, … das in keinem Text vorkommt.
+ * Geprüft wird `$text$`, damit auch Tags, die erst über die Textgrenze zum Delimiter
+ * würden (Text endet auf `$c`, beginnt mit `c$`), ausgeschlossen sind.
+ */
+function pickTag(texts, prefix) {
+  const padded = texts.map((t) => `$${t}$`)
   for (let i = 0; ; i++) {
-    const tag = i === 0 ? '$c$' : `$c${i}$`
-    if (!texts.some((t) => t.includes(tag))) return tag
+    const tag = `$${prefix}${i === 0 ? '' : i}$`
+    if (!padded.some((t) => t.includes(tag))) return tag
   }
 }
 
@@ -114,7 +119,7 @@ export function buildLoadBlock(data) {
     ...norms.flatMap((n) => [n.ref, n.source_url, n.text, n.text_hash]),
     ...cards.flatMap((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]),
   ].map(String)
-  const t = pickTag(texts)
+  const t = pickTag(texts, 'c')
   const q = (s) => `${t}${s}${t}`
   const lawSel = `(select id from public.laws where short_name = ${q(data.law)})`
 
@@ -152,5 +157,7 @@ export function buildLoadBlock(data) {
 
 /** Vollständiges, atomares Lade-SQL (`do $load$ … $load$;`). */
 export function buildLoadSql(data) {
-  return `do $load$\n${buildLoadBlock(data)}\n$load$;\n`
+  const block = buildLoadBlock(data)
+  const t = pickTag([block], 'load') // der Block enthält alle Texte samt inneren Tags
+  return `do ${t}\n${block}\n${t};\n`
 }
