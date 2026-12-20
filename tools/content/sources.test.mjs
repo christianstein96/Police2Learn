@@ -7,6 +7,7 @@ import {
   parseGiiXml,
   parseBayernHtml,
   parseEurLexArticle,
+  latestConsolidatedCelex,
   fetchNorm,
   lawFileName,
   SOURCES,
@@ -17,6 +18,12 @@ const fixture = (name) => readFileSync(new URL(`./fixtures/${name}`, import.meta
 const giiXml = fixture('gii-btmg-excerpt.xml')
 const bayernHtml = fixture('bayern-pag-13.html')
 const eurLexHtml = fixture('eurlex-2019-947-art4.html')
+const consolidatedHtml = fixture('eurlex-2019-947-consolidated.html')
+
+const sparqlJson = (...values) => ({
+  head: { vars: ['celex'] },
+  results: { bindings: values.map((value) => ({ celex: { type: 'literal', value } })) },
+})
 
 const noSleep = { sleep: async () => {} }
 
@@ -71,6 +78,51 @@ describe('parseEurLexArticle', () => {
 
   it('wirft bei unbekanntem Artikel', () => {
     expect(() => parseEurLexArticle(eurLexHtml, 40)).toThrow(/Artikel 40/)
+  })
+
+  describe('konsolidierte Fassung', () => {
+    it('liefert Art. 4 (Überschriften title-article-norm)', () => {
+      const text = parseEurLexArticle(consolidatedHtml, 4)
+      expect(text.startsWith('Artikel 4 Die UAS-Betriebskategorie „offen“ (1) Die Betriebskategorie')).toBe(true)
+      expect(text).toContain('a) Das UAS fällt unter eine der')
+      expect(text).not.toContain('Artikel 5')
+    })
+
+    it('entfernt Änderungsmarker (▼M4, ►M2 ◄) und Fußnotenverweise', () => {
+      const text = parseEurLexArticle(consolidatedHtml, 22)
+      expect(text).toContain('für einen Übergangszeitraum gestattet, der am 31. Dezember 2023 endet, sofern a)')
+      expect(text).toContain('Delegierten Verordnung (EU) 2019/945 der Kommission nicht genügen')
+      expect(text).not.toMatch(/[▼►◄]/)
+      expect(text).not.toMatch(/\bM\d\b/)
+      const art23 = parseEurLexArticle(consolidatedHtml, 23)
+      expect(art23).toContain('Sie gilt ab dem 31. Dezember 2020. (2) Artikel 5 Absatz 5 gilt ab dem 1. Januar 2024.')
+      expect(art23).not.toMatch(/[▼►◄]/)
+    })
+
+    it('lässt den letzten Artikel vor Schlussformel und Anhang enden', () => {
+      const text = parseEurLexArticle(consolidatedHtml, 23)
+      expect(text.startsWith('Artikel 23 (1) Diese Verordnung tritt am zwanzigsten Tag')).toBe(true)
+      expect(text.endsWith('(5) Artikel 15 Absatz 3 gilt ab dem 1. Januar 2022.')).toBe(true)
+      expect(text).not.toContain('in allen ihren Teilen verbindlich')
+      expect(text).not.toContain('ANHANG')
+      expect(text.length).toBeLessThan(2000)
+    })
+  })
+})
+
+describe('latestConsolidatedCelex', () => {
+  it('wählt die jüngste konsolidierte Fassung', () => {
+    const json = sparqlJson('02019R0947-20220404', '02019R0947-20250501', '02019R0947-20210805')
+    expect(latestConsolidatedCelex(json, '02019R0947')).toBe('02019R0947-20250501')
+  })
+
+  it('ignoriert fremde und unpassende CELEX-Nummern', () => {
+    const json = sparqlJson('02019R0947-20210805', '02019R0947-29991231X', '02019R09470-20300101')
+    expect(latestConsolidatedCelex(json, '02019R0947')).toBe('02019R0947-20210805')
+  })
+
+  it('wirft, wenn keine konsolidierte Fassung gefunden wird', () => {
+    expect(() => latestConsolidatedCelex(sparqlJson(), '02019R0947')).toThrow(/02019R0947/)
   })
 })
 
@@ -162,30 +214,34 @@ describe('fetchNorm', () => {
     expect(fetch.mock.calls[0][0]).toBe('https://www.gesetze-bayern.de/Content/Document/BayVersG08-15')
   })
 
-  it('holt einen EU-Artikel von EUR-Lex', async () => {
-    const fetch = vi.fn(async () => new Response(eurLexHtml, { status: 200 }))
-    const n = await fetchNorm(
-      { law: 'EU 2019/947', ref: 'Art. 4 VO (EU) 2019/947' },
-      { fetch, cache: new Map(), ...noSleep },
+  it('holt die jüngste konsolidierte EU-Fassung über SPARQL und Cellar', async () => {
+    const urls = []
+    const fetch = vi.fn(async (url) => {
+      urls.push(url)
+      if (url.startsWith('https://publications.europa.eu/webapi/rdf/sparql')) {
+        return Response.json(sparqlJson('02019R0947-20250501', '02019R0947-20220404'))
+      }
+      if (url === 'https://publications.europa.eu/resource/celex/02019R0947-20250501') {
+        return new Response(null, {
+          status: 303,
+          headers: { location: 'http://publications.europa.eu/resource/cellar/abc.0004.02/DOC_1' },
+        })
+      }
+      if (url === 'https://publications.europa.eu/resource/cellar/abc.0004.02/DOC_1') {
+        return new Response(consolidatedHtml, { status: 200 })
+      }
+      return new Response('', { status: 404 })
+    })
+    const cache = new Map()
+    const n = await fetchNorm({ law: 'EU 2019/947', ref: 'Art. 22 VO (EU) 2019/947' }, { fetch, cache, ...noSleep })
+    await fetchNorm({ law: 'EU 2019/947', ref: 'Art. 4 VO (EU) 2019/947' }, { fetch, cache, ...noSleep })
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(decodeURIComponent(urls[0])).toContain('02019R0947')
+    expect(fetch.mock.calls[1][1].headers['Accept-Language']).toBe('deu')
+    expect(n.source_url).toBe(
+      'https://eur-lex.europa.eu/legal-content/DE/TXT/HTML/?uri=CELEX:02019R0947-20250501',
     )
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(n.source_url).toBe(SOURCES['EU 2019/947'].url)
-    expect(n.text.startsWith('Artikel 4')).toBe(true)
-  })
-
-  it('weicht bei der EUR-Lex-WAF-Challenge (202, leer) auf den Cellar aus', async () => {
-    const fetch = vi.fn(async (url) =>
-      url.startsWith('https://eur-lex.europa.eu/')
-        ? new Response('', { status: 202, headers: { 'x-amzn-waf-action': 'challenge' } })
-        : new Response(eurLexHtml, { status: 200 }),
-    )
-    const n = await fetchNorm(
-      { law: 'EU 2019/947', ref: 'Art. 4 VO (EU) 2019/947' },
-      { fetch, cache: new Map(), ...noSleep },
-    )
-    expect(fetch.mock.calls[1][0]).toBe('https://publications.europa.eu/resource/celex/32019R0947')
-    expect(n.source_url).toBe(SOURCES['EU 2019/947'].url)
-    expect(n.text).toContain('Die UAS-Betriebskategorie „offen“')
+    expect(n.text).toContain('der am 31. Dezember 2023 endet')
   })
 
   it('wirft bei HTTP ≠ 200', async () => {

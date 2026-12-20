@@ -2,6 +2,8 @@
 import { unzipSync } from 'fflate'
 import { normalizeNormText, hashNormText } from './norm-text.mjs'
 
+// Hinweis: Nodes fetch geht nur mit NODE_USE_ENV_PROXY=1 über HTTPS_PROXY – wer dieses Modul direkt importiert, muss das setzen.
+
 const GII = (code) => ({ type: 'gii', code, url: `https://www.gesetze-im-internet.de/${code}/xml.zip` })
 const BAYERN = (doc) => ({ type: 'bayern', doc })
 
@@ -25,12 +27,12 @@ export const SOURCES = {
   LuftVO: GII('luftvo_2015'),
   PAG: BAYERN('BayPAG'),
   BayVersG: BAYERN('BayVersG08'),
-  'EU 2019/947': {
-    type: 'eurlex',
-    celex: '32019R0947',
-    url: 'https://eur-lex.europa.eu/legal-content/DE/TXT/HTML/?uri=CELEX:32019R0947',
-  },
+  // Immer die jüngste konsolidierte Fassung (CELEX 02019R0947-<Datum>), ermittelt über den Cellar-SPARQL-Endpunkt.
+  'EU 2019/947': { type: 'eurlex', consolidatedPrefix: '02019R0947' },
 }
+
+const SPARQL_ENDPOINT = 'https://publications.europa.eu/webapi/rdf/sparql'
+const eurLexUrl = (celex) => `https://eur-lex.europa.eu/legal-content/DE/TXT/HTML/?uri=CELEX:${celex}`
 
 const USER_AGENT = 'Mozilla/5.0'
 const MIN_TEXT_LENGTH = 40
@@ -172,18 +174,33 @@ export function parseBayernHtml(html) {
 
 // ---------- EUR-Lex ----------
 
-/** Text von „Artikel N“ (einschließlich Überschrift) bis vor den nächsten Artikel. */
+/**
+ * Text von „Artikel N“ (einschließlich Überschrift) bis zum Ende des Artikels. Nutzt das ELI-Element
+ * `<div class="eli-subdivision" id="art_N">`, das sowohl die Amtsblatt-Fassung als auch die
+ * konsolidierte Fassung haben; Schlussformel und Anhang liegen außerhalb. Entfernt Änderungsmarker
+ * der konsolidierten Fassung (▼M4, ►M2 … ◄) und Fußnotenverweise.
+ */
 export function parseEurLexArticle(html, article) {
-  const heads = [...html.matchAll(/<p\b[^>]*class="[^"]*\bti-art\b[^"]*"[^>]*>([\s\S]*?)<\/p>/g)]
-  const idx = heads.findIndex((m) => markupToText(m[1]) === `Artikel ${article}`)
-  if (idx < 0) throw new Error(`EUR-Lex: Artikel ${article} nicht gefunden`)
-  const start = heads[idx].index
-  let end = idx + 1 < heads.length ? heads[idx + 1].index : html.length
-  // Beim letzten Artikel vor Schlussformel bzw. Anhang aufhören.
-  const tail = html.slice(start, end).search(/class="(oj-)?(final|doc-ti)\b/)
-  if (tail > 0) end = start + html.slice(start, start + tail).lastIndexOf('<')
-  html = html.slice(start, end).replace(/<a\b[^>]*>\s*\(<span class="[^"]*note-tag[^"]*">[\s\S]*?<\/span>\)\s*<\/a>/g, '')
-  return markupToText(html)
+  const start = html.indexOf(`<div class="eli-subdivision" id="art_${article}">`)
+  if (start < 0) throw new Error(`EUR-Lex: Artikel ${article} nicht gefunden`)
+  const body = balancedElement(html, start, 'div')
+    .replace(/<p class="modref">[\s\S]*?<\/p>/g, ' ')
+    // Fußnotenverweise: Amtsblatt „<a>(<span class="oj-note-tag">1</span>)</a>“, konsolidiert „(<a href="#E0008"><span class="superscript">8</span></a>)“
+    .replace(/<a\b[^>]*>\s*\(<span class="[^"]*note-tag[^"]*">[\s\S]*?<\/span>\)\s*<\/a>/g, '')
+    .replace(/\(\s*<a\b[^>]*href="#[^"]*"[^>]*>\s*<span class="superscript">[\s\S]*?<\/span>\s*<\/a>\s*\)/g, '')
+  const text = markupToText(body).replace(/[▼►]\s*[A-Z]\d*/g, ' ').replace(/◄/g, ' ')
+  return normalizeNormText(text).replace(/ ([,.;:])/g, '$1')
+}
+
+/** Wählt aus einer SPARQL-JSON-Antwort die jüngste CELEX-Nummer `<prefix>-JJJJMMTT`. */
+export function latestConsolidatedCelex(json, prefix) {
+  const pattern = new RegExp(`^${prefix}-\\d{8}$`)
+  const celexes = (json?.results?.bindings ?? [])
+    .map((b) => b?.celex?.value)
+    .filter((v) => typeof v === 'string' && pattern.test(v))
+    .sort()
+  if (celexes.length === 0) throw new Error(`Keine konsolidierte Fassung ${prefix}-… im Cellar gefunden`)
+  return celexes[celexes.length - 1]
 }
 
 // ---------- fetchNorm ----------
@@ -216,15 +233,23 @@ async function loadGiiLaw(source, opts) {
   return parseGiiXml(new TextDecoder('utf-8').decode(files[xmlName]))
 }
 
-async function loadEurLexHtml(source, opts) {
-  const res = await fetchWithRetry(source.url, opts)
-  if (res.status === 200) {
-    const html = await res.text()
-    if (html.trim()) return html
-  }
-  // EUR-Lex beantwortet automatisierte Abrufe oft mit einer AWS-WAF-Challenge (202, leerer Body).
-  // Dann denselben Amtsblatt-Text über die offizielle Cellar-Schnittstelle des Amtsblatts holen.
-  let url = `https://publications.europa.eu/resource/celex/${source.celex}`
+async function findLatestConsolidatedCelex(prefix, opts) {
+  const query =
+    'PREFIX cdm: <http://publications.europa.eu/ontology/cdm#> SELECT DISTINCT ?celex WHERE { ' +
+    `?w cdm:resource_legal_id_celex ?celex . FILTER(STRSTARTS(STR(?celex), "${prefix}-")) } ORDER BY DESC(?celex)`
+  const url = `${SPARQL_ENDPOINT}?query=${encodeURIComponent(query)}`
+  const res = await expectOk(
+    await fetchWithRetry(url, { ...opts, headers: { Accept: 'application/sparql-results+json' } }),
+    SPARQL_ENDPOINT,
+  )
+  return latestConsolidatedCelex(await res.json(), prefix)
+}
+
+// Text über die offizielle Cellar-Schnittstelle des Amtsblatts (EUR-Lex selbst antwortet automatisierten
+// Abrufen oft mit einer AWS-WAF-Challenge). Der Cellar leitet per 303 auf http:// weiter; der Proxy kann nur
+// https, deshalb werden Weiterleitungen von Hand und als https verfolgt.
+async function loadCellarHtml(celex, opts) {
+  let url = `https://publications.europa.eu/resource/celex/${celex}`
   for (let hop = 0; hop < 5; hop++) {
     const r = await fetchWithRetry(url, {
       ...opts,
@@ -239,7 +264,7 @@ async function loadEurLexHtml(source, opts) {
     await expectOk(r, url)
     return r.text()
   }
-  throw new Error(`Cellar ${source.celex}: zu viele Weiterleitungen`)
+  throw new Error(`Cellar ${celex}: zu viele Weiterleitungen`)
 }
 
 /**
@@ -270,8 +295,11 @@ export async function fetchNorm({ law, ref }, opts = {}) {
     )
     text = parseBayernHtml(html)
   } else {
-    sourceUrl = source.url
-    const html = await cached(cache, sourceUrl, () => loadEurLexHtml(source, opts))
+    const celex = await cached(cache, `sparql:${source.consolidatedPrefix}`, () =>
+      findLatestConsolidatedCelex(source.consolidatedPrefix, opts),
+    )
+    sourceUrl = eurLexUrl(celex)
+    const html = await cached(cache, sourceUrl, () => loadCellarHtml(celex, opts))
     text = parseEurLexArticle(html, Number.parseInt(number, 10))
   }
 
