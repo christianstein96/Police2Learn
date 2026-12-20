@@ -1,0 +1,107 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest'
+import { buildLoadBlock, buildLoadSql, validateLawFile } from './cards.mjs'
+import { hashNormText } from './norm-text.mjs'
+
+const TEXT = 'Wer eine fremde bewegliche Sache einem anderen wegnimmt, um sie sich rechtswidrig zuzueignen, wird bestraft.'
+const norm = (ref, text = TEXT) => ({ ref, source_url: 'https://example.test/x', text, text_hash: hashNormText(text) })
+
+function make({ law = 'StGB', falls = 7, n = 20, normRef = '§ 242 StGB' } = {}) {
+  return {
+    law,
+    norms: [norm(normRef)],
+    cards: Array.from({ length: n }, (_, i) => ({
+      kind: i < falls ? 'fall' : 'wissen',
+      front: `Frage ${i}`,
+      back: `Antwort ${i}`,
+      explanation: 'Erklärung.',
+      norm_ref: '§ 242 Abs. 1 StGB',
+      norms: [normRef],
+    })),
+  }
+}
+
+describe('validateLawFile', () => {
+  it('akzeptiert ein gültiges Beispiel', () => {
+    expect(validateLawFile(make())).toEqual([])
+  })
+  it('meldet 19 Karten', () => {
+    const errs = validateLawFile(make({ n: 19, falls: 6 }))
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatch(/19/)
+  })
+  it('meldet unbekannte Norm', () => {
+    const d = make()
+    d.cards[3].norms = ['§ 999 StGB']
+    const errs = validateLawFile(d)
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatch(/§ 999 StGB/)
+  })
+  it('meldet falschen Hash', () => {
+    const d = make()
+    d.norms[0].text_hash = 'abc'
+    const errs = validateLawFile(d)
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatch(/text_hash/)
+  })
+  it('meldet PAG mit 20 % Fall', () => {
+    const errs = validateLawFile(make({ law: 'PAG', falls: 4, normRef: 'Art. 13 PAG' }))
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatch(/Fallanteil/)
+  })
+  it('meldet TBNR-Karte ohne sechsstellige Nummer', () => {
+    const d = make({ law: 'TBNR', falls: 0, normRef: 'BKatV' })
+    d.cards.forEach((c, i) => (c.back = `Nr. 141${String(i).padStart(3, '0')}, 70 €`))
+    expect(validateLawFile(d)).toEqual([])
+    d.cards[5].back = 'Nr. 1234, 70 €'
+    const errs = validateLawFile(d)
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatch(/Tatbestandsnummer/)
+  })
+  it('meldet doppelte front', () => {
+    const d = make()
+    d.cards[1].front = d.cards[0].front
+    const errs = validateLawFile(d)
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatch(/doppelt/)
+  })
+  it('meldet „Stand 01.01.2026“ in back', () => {
+    const d = make()
+    d.cards[2].back = 'Antwort, Stand 01.01.2026'
+    const errs = validateLawFile(d)
+    expect(errs.some((e) => /Stand/.test(e))).toBe(true)
+    expect(errs.some((e) => /Datum/.test(e))).toBe(true)
+  })
+  it('meldet TBNR ohne BKatV-Norm', () => {
+    const d = make({ law: 'TBNR', falls: 0, normRef: '§ 41 StVO' })
+    d.cards.forEach((c, i) => (c.back = `Nr. 141${String(i).padStart(3, '0')}, 70 €`))
+    const errs = validateLawFile(d)
+    expect(errs).toHaveLength(1)
+    expect(errs[0]).toMatch(/BKatV/)
+  })
+})
+
+describe('buildLoadSql', () => {
+  it('enthält delete, on conflict und card_norms', () => {
+    const sql = buildLoadSql(make())
+    expect(sql).toContain('delete from public.cards where law_id')
+    expect(sql).toContain('on conflict (law_id, ref)')
+    expect(sql).toContain('insert into public.card_norms')
+    expect(sql.startsWith('do $load$')).toBe(true)
+    expect(sql.indexOf('delete from')).toBeLessThan(sql.indexOf('on conflict'))
+    expect(sql.indexOf('on conflict')).toBeLessThan(sql.indexOf('insert into public.cards'))
+  })
+  it('lässt Texte mit Hochkomma und $c$ unverändert und wählt anderes Tag', () => {
+    const d = make()
+    const tricky = "Er sagte: 'Halt!' und $c$ blieb stehen."
+    d.cards[0].back = tricky
+    const sql = buildLoadSql(d)
+    expect(sql).toContain(tricky)
+    expect(sql).toContain(`$c1$${tricky}$c1$`)
+  })
+  it('buildLoadBlock hat keinen do-Wrapper', () => {
+    const b = buildLoadBlock(make())
+    expect(b).not.toContain('$load$')
+    expect(b.startsWith('declare')).toBe(true)
+  })
+})

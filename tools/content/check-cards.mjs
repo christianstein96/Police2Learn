@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+// CLI: node tools/content/check-cards.mjs <file>   (ohne Endung, z. B. "stgb")
+// Validiert content/<file>.json und schreibt bei Erfolg content/<file>.load.sql.
+import { readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { buildLoadSql, validateLawFile } from './cards.mjs'
+import { lawFileName } from './sources.mjs'
+
+const arg = process.argv[2]
+if (!arg) {
+  console.error('Aufruf: node tools/content/check-cards.mjs <file>   (z. B. stgb, freizuegg-eu)')
+  process.exit(2)
+}
+const contentDir = fileURLToPath(new URL('../../content/', import.meta.url))
+const base = arg.replace(/\.json$/, '')
+const path = `${contentDir}${base}.json`
+
+let data
+try {
+  data = JSON.parse(readFileSync(path, 'utf8'))
+} catch (err) {
+  console.error(`${path}: ${err.message}`)
+  process.exit(2)
+}
+
+const errors = validateLawFile(data)
+if (typeof data.law === 'string' && lawFileName(data.law) !== base) {
+  errors.push(`Dateiname „${base}“ passt nicht zum Gesetz „${data.law}“ (erwartet „${lawFileName(data.law)}“)`)
+}
+if (errors.length) {
+  console.error(`${base}.json: ${errors.length} Fehler`)
+  for (const e of errors) console.error(`  - ${e}`)
+  process.exit(1)
+}
+
+const out = `${contentDir}${base}.load.sql`
+writeFileSync(out, buildLoadSql(data))
+const falls = data.cards.filter((c) => c.kind === 'fall').length
+console.log(`${data.law}: ${data.cards.length} Karten, Fallanteil ${Math.round((falls / data.cards.length) * 100)} % (${falls}), ${data.norms.length} Normen`)
+console.log(`→ ${out}`)

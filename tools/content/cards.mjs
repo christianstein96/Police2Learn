@@ -1,0 +1,156 @@
+import { hashNormText } from './norm-text.mjs'
+
+/** Die 15 short_names aus supabase/seed_testkarten.sql. */
+export const LAWS = [
+  'PAG', 'StPO', 'StGB', 'BtMG', 'StVG', 'StVO', 'TBNR', 'OWiG',
+  'BayVersG', 'AufenthG', 'AsylG', 'FreizügG/EU', 'LuftVG', 'LuftVO', 'EU 2019/947',
+]
+
+const EINGRIFFSRECHT = new Set(['PAG', 'StPO'])
+const PLACEHOLDER_FRONT = 'Testkarte – wird ersetzt'
+const isText = (v) => typeof v === 'string' && v.trim() !== ''
+
+/** Erlaubter Fallanteil (0..1) je Gesetz: [min, max]. */
+function fallRange(law) {
+  if (law === 'TBNR') return [0, 0]
+  if (EINGRIFFSRECHT.has(law)) return [0.4, 0.6]
+  return [0.25, 0.4]
+}
+
+/** Prüft eine Kartendatei. Liefert Fehlertexte; leer = gültig. */
+export function validateLawFile(data) {
+  const errors = []
+  if (!data || typeof data !== 'object') return ['Datei ist kein Objekt']
+  const law = data.law
+  if (!LAWS.includes(law)) errors.push(`Unbekanntes Gesetz „${law}“`)
+  const norms = Array.isArray(data.norms) ? data.norms : []
+  const cards = Array.isArray(data.cards) ? data.cards : []
+  if (!Array.isArray(data.norms)) errors.push('norms fehlt oder ist kein Array')
+  if (!Array.isArray(data.cards)) errors.push('cards fehlt oder ist kein Array')
+
+  if (cards.length < 20 || cards.length > 30) errors.push(`Kartenanzahl ${cards.length}, erlaubt sind 20–30`)
+
+  const refs = new Set()
+  norms.forEach((n, i) => {
+    const label = `Norm ${n?.ref ?? '#' + (i + 1)}`
+    if (!isText(n?.ref)) errors.push(`Norm #${i + 1}: ref fehlt`)
+    else if (refs.has(n.ref)) errors.push(`${label}: ref doppelt`)
+    else refs.add(n.ref)
+    if (!isText(n?.source_url)) errors.push(`${label}: source_url fehlt`)
+    if (typeof n?.text !== 'string' || n.text.length < 40) {
+      errors.push(`${label}: Text fehlt oder kürzer als 40 Zeichen`)
+    } else if (n.text_hash !== hashNormText(n.text)) {
+      errors.push(`${label}: text_hash passt nicht zum Text`)
+    }
+  })
+
+  let falls = 0
+  const fronts = new Set()
+  const standRe = /\bStand\b/
+  const dateRe = /\d{1,2}\.\d{1,2}\.\d{4}/
+  cards.forEach((c, i) => {
+    const id = `Karte ${i + 1}`
+    if (c?.kind !== 'wissen' && c?.kind !== 'fall') errors.push(`${id}: kind „${c?.kind}“ ungültig`)
+    if (c?.kind === 'fall') falls++
+    for (const f of ['front', 'back', 'explanation', 'norm_ref']) {
+      if (!isText(c?.[f])) errors.push(`${id}: ${f} ist leer`)
+    }
+    if (typeof c?.front === 'string' && c.front.length > 400) errors.push(`${id}: front länger als 400 Zeichen`)
+    if (typeof c?.back === 'string' && c.back.length > 700) errors.push(`${id}: back länger als 700 Zeichen`)
+    if (!Array.isArray(c?.norms) || c.norms.length === 0) {
+      errors.push(`${id}: keine Norm angegeben`)
+    } else {
+      for (const r of c.norms) if (!refs.has(r)) errors.push(`${id}: unbekannte Norm „${r}“`)
+    }
+    if (isText(c?.front)) {
+      if (fronts.has(c.front)) errors.push(`${id}: front doppelt`)
+      fronts.add(c.front)
+    }
+    for (const f of ['front', 'back', 'explanation', 'norm_ref']) {
+      const v = c?.[f]
+      if (typeof v !== 'string') continue
+      if (standRe.test(v)) errors.push(`${id}: ${f} enthält „Stand“`)
+      if (dateRe.test(v)) errors.push(`${id}: ${f} enthält ein Datum`)
+    }
+    if (law === 'TBNR' && typeof c?.back === 'string') {
+      if (!/\b\d{6}\b/.test(c.back)) errors.push(`${id}: back ohne sechsstellige Tatbestandsnummer`)
+      if (!c.back.includes('€')) errors.push(`${id}: back ohne „€“`)
+    }
+  })
+
+  if (cards.length > 0 && LAWS.includes(law)) {
+    const share = falls / cards.length
+    const [min, max] = fallRange(law)
+    if (share < min - 1e-9 || share > max + 1e-9) {
+      errors.push(
+        `Fallanteil ${Math.round(share * 100)} % (${falls}/${cards.length}), erlaubt ${Math.round(min * 100)}–${Math.round(max * 100)} %`,
+      )
+    }
+  }
+
+  if (law === 'TBNR' && !norms.some((n) => n?.ref === 'BKatV' || String(n?.ref).startsWith('Anlage BKatV'))) {
+    errors.push('TBNR: keine Norm „BKatV“ bzw. „Anlage BKatV …“')
+  }
+  return errors
+}
+
+/** Wählt ein Dollar-Quoting-Tag, das in keinem Text vorkommt. */
+function pickTag(texts) {
+  for (let i = 0; ; i++) {
+    const tag = i === 0 ? '$c$' : `$c${i}$`
+    if (!texts.some((t) => t.includes(tag))) return tag
+  }
+}
+
+/**
+ * Inneres plpgsql-Block-Statement (`declare … begin … end;`) ohne äußeren do-Wrapper.
+ * Wirft per exception, wenn das Gesetz in public.laws fehlt.
+ */
+export function buildLoadBlock(data) {
+  const norms = data.norms ?? []
+  const cards = data.cards ?? []
+  const texts = [
+    data.law,
+    ...norms.flatMap((n) => [n.ref, n.source_url, n.text, n.text_hash]),
+    ...cards.flatMap((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]),
+  ].map(String)
+  const t = pickTag(texts)
+  const q = (s) => `${t}${s}${t}`
+  const lawSel = `(select id from public.laws where short_name = ${q(data.law)})`
+
+  const out = []
+  out.push('declare v_law uuid; v_card uuid;')
+  out.push('begin')
+  out.push(`  select id into v_law from public.laws where short_name = ${q(data.law)};`)
+  out.push(`  if v_law is null then raise exception ${q('Gesetz fehlt in public.laws: ' + data.law)}; end if;`)
+  // 1. idempotent: Platzhalter und bisherige Karten des Gesetzes entfernen (card_norms folgt per cascade)
+  out.push(`  delete from public.cards where law_id = ${lawSel};`)
+  // 2. Normen per Upsert
+  if (norms.length > 0) {
+    out.push('  insert into public.norms (law_id, ref, source_url, text, text_hash, fetched_at) values')
+    out.push(
+      norms
+        .map((n) => `    (v_law, ${q(n.ref)}, ${q(n.source_url)}, ${q(n.text)}, ${q(n.text_hash)}, now())`)
+        .join(',\n'),
+    )
+    out.push(
+      '  on conflict (law_id, ref) do update set text = excluded.text, text_hash = excluded.text_hash, source_url = excluded.source_url, fetched_at = now();',
+    )
+  }
+  // 3. + 4. Karten und Verknüpfungen
+  for (const c of cards) {
+    out.push(
+      `  insert into public.cards (law_id, kind, front, back, explanation, norm_ref) values (v_law, ${q(c.kind)}, ${q(c.front)}, ${q(c.back)}, ${q(c.explanation)}, ${q(c.norm_ref)}) returning id into v_card;`,
+    )
+    out.push(
+      `  insert into public.card_norms (card_id, norm_id) select v_card, id from public.norms where law_id = v_law and ref = any (array[${c.norms.map(q).join(', ')}]::text[]);`,
+    )
+  }
+  out.push('end;')
+  return out.join('\n')
+}
+
+/** Vollständiges, atomares Lade-SQL (`do $load$ … $load$;`). */
+export function buildLoadSql(data) {
+  return `do $load$\n${buildLoadBlock(data)}\n$load$;\n`
+}
