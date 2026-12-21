@@ -8,6 +8,13 @@ import {
   parseBayernHtml,
   parseEurLexArticle,
   latestConsolidatedCelex,
+  parseGiiAppendices,
+  giiAppendixText,
+  bkatSection,
+  findKbaDatabaseUrl,
+  parseKbaDatabase,
+  selectKbaRecord,
+  renderKbaRecord,
   fetchNorm,
   lawFileName,
   SOURCES,
@@ -19,6 +26,10 @@ const giiXml = fixture('gii-btmg-excerpt.xml')
 const bayernHtml = fixture('bayern-pag-13.html')
 const eurLexHtml = fixture('eurlex-2019-947-art4.html')
 const consolidatedHtml = fixture('eurlex-2019-947-consolidated.html')
+const bkatvXml = fixture('gii-bkatv-excerpt.xml')
+const fevXml = fixture('gii-fev-anlage13-excerpt.xml')
+const kbaText = fixture('kba-btkat-excerpt.txt')
+const kbaPage = fixture('kba-btkat-page.html')
 
 const sparqlJson = (...values) => ({
   head: { vars: ['celex'] },
@@ -176,6 +187,114 @@ describe('fetchWithRetry', () => {
   })
 })
 
+describe('parseGiiAppendices', () => {
+  const appendices = parseGiiAppendices(bkatvXml)
+
+  it('liefert Anlage und Anhänge (mit Tabellennummer) als eigene Schlüssel', () => {
+    expect([...appendices.keys()]).toEqual(['Anlage', 'Anhang Tabelle 1', 'Anhang Tabelle 2'])
+  })
+
+  it('übernimmt keine Normen mit § und keine Fußnoten', () => {
+    expect(appendices.has('§ 1')).toBe(false)
+    expect(giiAppendixText(appendices.get('Anlage'))).not.toContain('aufgeboben')
+  })
+
+  it('erkennt „Anlage 13“ der FeV', () => {
+    expect([...parseGiiAppendices(fevXml).keys()]).toEqual(['Anlage 13'])
+  })
+})
+
+describe('giiAppendixText', () => {
+  it('trennt Tabellenzellen mit „ | “ und Zeilen mit „ ‖ “, ohne leere Zellen', () => {
+    const text = giiAppendixText(parseGiiAppendices(bkatvXml).get('Anhang Tabelle 1'))
+    expect(text).toContain('11.3.4 | 21 – 25 | 115 | 100 | – | – ‖ 11.3.5 | 26 – 30 | 180 | 150')
+    expect(text).toContain('11.3.6 | 31 – 40 | 260 | 200 | 1 Monat | –')
+    expect(text).toContain('Fahrverbote in Monaten bei Begehung')
+  })
+
+  it('behält Text außerhalb von Tabellen', () => {
+    const text = giiAppendixText(parseGiiAppendices(fevXml).get('Anlage 13'))
+    expect(text).toContain('1. mit drei Punkten folgende Straftaten')
+    expect(text).toContain('2.2.3 | Zulässige Höchstgeschwindigkeit überschritten | 9.1 bis 9.3')
+    expect(text).toContain('1.1 | Fahrlässige Tötung | § 222 StGB ‖ 1.2 | Fahrlässige Körperverletzung')
+  })
+})
+
+describe('bkatSection', () => {
+  const anlage = parseGiiAppendices(bkatvXml).get('Anlage')
+
+  it('liefert alle Zeilen einer laufenden Nummer mit Abschnitt, Spaltenköpfen und Zwischenüberschriften', () => {
+    const text = bkatSection(anlage, '246')
+    expect(text).toMatch(/^Abschnitt II Vorsätzlich begangene Ordnungswidrigkeiten ‖ Lfd\. Nr\. \| Tatbestand \| StVO \| Regelsatz/)
+    expect(text).toContain('‖ Sonstige Pflichten von Fahrzeugführenden ‖ 246 | Elektronisches Gerät rechtswidrig benutzt')
+    expect(text).toContain('246.1 | beim Führen eines Fahrzeugs | 100 €')
+    expect(text).toContain('246.4 | beim Radfahren')
+    expect(text).not.toContain('247')
+  })
+
+  it('trennt Nummer 1 von Nummer 11', () => {
+    const one = bkatSection(anlage, '1')
+    expect(one).toMatch(/^Abschnitt I Fahrlässig begangene Ordnungswidrigkeiten ‖ /)
+    expect(one).toContain('Grundregeln ‖ 1 | Durch Außer-Acht-Lassen')
+    expect(one).toContain('1.4 | einen Anderen geschädigt')
+    expect(one).not.toContain('11.1')
+    expect(bkatSection(anlage, '11')).toContain('11.3 | anderen als den in Nummer 11.1 oder 11.2 genannten Kraftfahrzeugen | Tabelle 1 Buchstabe c')
+  })
+
+  it('behält Fortsetzungszeilen ohne Nummer (nicht fett) und lässt Zwischenüberschriften (fett) weg', () => {
+    const text = bkatSection(anlage, '52')
+    expect(text).toContain('52 | Unzulässig geparkt (§ 12 Absatz 2 StVO) in den Fällen, in denen das Halten verboten ist |')
+    expect(text).toMatch(/Spalte 3 Nummer 2, \| 25 € ‖ lfd\. Nr\. 8 \(Zeichen 215\) Spalte 3 Nummer 3,[^‖]*§ 49 Absatz 3 Nummer 4 ‖ 52\.1 \| – mit Behinderung/)
+    expect(text).not.toContain('Halten und Parken')
+  })
+
+  it('wirft bei unbekannter Nummer', () => {
+    expect(() => bkatSection(anlage, '999')).toThrow(/999/)
+  })
+})
+
+describe('KBA-Tatbestandskatalog', () => {
+  it('findet die Datenbank-Textdatei auf der KBA-Seite', () => {
+    expect(findKbaDatabaseUrl(kbaPage, 'https://www.kba.de/DE/Themen/ZentraleRegister/FAER/BT_KAT_OWI/btkat_node.html')).toBe(
+      'https://www.kba.de/DE/Themen/ZentraleRegister/FAER/BT_KAT_OWI/bet_datenbank_08102026_txt.txt?__blob=publicationFile&v=9',
+    )
+    expect(() => findKbaDatabaseUrl('<html></html>', 'https://www.kba.de/')).toThrow(/Datenbank/)
+  })
+
+  const records = parseKbaDatabase(kbaText)
+
+  it('liest alle Zeilen mit 30 Feldern', () => {
+    expect(records).toHaveLength(21)
+    expect(records[0].tbnr).toMatch(/^\d{6}$/)
+    expect(() => parseKbaDatabase('123456^zu wenig')).toThrow(/Felder/)
+  })
+
+  it('wählt die am Stichtag gültige Fassung', () => {
+    expect(selectKbaRecord(records, '123624', '2026-12-21').euro).toBe('100')
+    expect(selectKbaRecord(records, '123624', '2016-01-01').euro).toBe('60')
+    expect(() => selectKbaRecord(records, '999999', '2026-12-21')).toThrow(/999999/)
+  })
+
+  it('gibt eine Katalogzeile mit Regelsatz, Punkten und Fahrverbot aus', () => {
+    const text = renderKbaRecord(selectKbaRecord(records, '123625', '2026-12-21'))
+    expect(text).toMatch(/^TBNR 123625 \(gültig ab 2021-07-28\): Sie benutzten als Führer des Kraftfahrzeuges ein elektronisches Gerät/)
+    expect(text).toContain('Rechtsgrundlagen: § 23 Abs. 1a, § 1 Abs. 2, § 49 StVO; § 24 Abs. 1, 3 Nr. 5, § 25 StVG; 246.2 BKat; § 4 Abs. 1 BKatV; § 19 OWiG.')
+    expect(text).toContain('FaP-Kategorie: A. Punkte: 2. Regelsatz: 150,00 €. Fahrverbot: 1 Monat.')
+  })
+
+  it('gibt Tabelle mit unveränderten Tabellenwerten und Fahrzeugart aus; ohne Kategorie und Fahrverbot', () => {
+    const speed = renderKbaRecord(selectKbaRecord(records, '103762', '2026-12-21'))
+    expect(speed).toContain('Fahrzeugart: (andere Kfz). Tabelle 703010 (Tabellenwerte 000021; 000025).')
+    expect(speed).toContain('11.3.4 BKat. FaP-Kategorie: A. Punkte: 1. Regelsatz: 115,00 €. Fahrverbot: keins.')
+    const top = renderKbaRecord(selectKbaRecord(records, '103768', '2026-12-21'))
+    expect(top).toContain('Tabelle 703010 (Tabellenwerte 000071; 999999).')
+    expect(top).toContain('Fahrverbot: 3 Monate.')
+    const gurt = renderKbaRecord(selectKbaRecord(records, '121172', '2026-12-21'))
+    expect(gurt).toContain('FaP-Kategorie: keine. Punkte: 0. Regelsatz: 30,00 €. Fahrverbot: keins.')
+    expect(gurt).not.toContain('Tabelle')
+  })
+})
+
 describe('fetchNorm', () => {
   const giiZip = zipSync({ 'BJNR106810981.xml': strToU8(giiXml) })
 
@@ -242,6 +361,48 @@ describe('fetchNorm', () => {
       'https://eur-lex.europa.eu/legal-content/DE/TXT/HTML/?uri=CELEX:02019R0947-20250501',
     )
     expect(n.text).toContain('der am 31. Dezember 2023 endet')
+  })
+
+  it('holt Abschnitte der BKatV-Anlage, Anhang-Tabellen und Anlage 13 FeV', async () => {
+    const bkatvZip = zipSync({ 'BJNR049800013.xml': strToU8(bkatvXml) })
+    const fevZip = zipSync({ 'BJNR198000010.xml': strToU8(fevXml) })
+    const fetch = vi.fn(async (url) =>
+      new Response(url.includes('fev_2010') ? fevZip : bkatvZip, { status: 200 }),
+    )
+    const cache = new Map()
+    const nr = await fetchNorm({ law: 'BKatV', ref: 'Anlage BKatV Nr. 246' }, { fetch, cache, ...noSleep })
+    const tab = await fetchNorm({ law: 'BKatV', ref: 'Anhang BKatV Tabelle 1' }, { fetch, cache, ...noSleep })
+    const fev = await fetchNorm({ law: 'FeV', ref: 'Anlage 13 FeV' }, { fetch, cache, ...noSleep })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(nr.source_url).toBe('https://www.gesetze-im-internet.de/bkatv_2013/xml.zip')
+    expect(nr.text).toContain('246.1 | beim Führen eines Fahrzeugs | 100 €')
+    expect(tab.text).toContain('11.3.4 | 21 – 25 | 115 | 100')
+    expect(fev.source_url).toBe('https://www.gesetze-im-internet.de/fev_2010/xml.zip')
+    expect(fev.text).toContain('2.2.1 | Kraftfahrzeug geführt mit einer Atemalkoholkonzentration')
+    expect(fev.text_hash).toBe(hashNormText(fev.text))
+    await expect(
+      fetchNorm({ law: 'BKatV', ref: 'Anhang BKatV Tabelle 9' }, { fetch, cache, ...noSleep }),
+    ).rejects.toThrow(/Tabelle 9/)
+  })
+
+  it('holt eine TBNR aus der aktuellen Datenbank-Datei des KBA', async () => {
+    const page = 'https://www.kba.de/DE/Themen/ZentraleRegister/FAER/BT_KAT_OWI/btkat_node.html'
+    const db = 'https://www.kba.de/DE/Themen/ZentraleRegister/FAER/BT_KAT_OWI/bet_datenbank_08102026_txt.txt?__blob=publicationFile&v=9'
+    const fetch = vi.fn(async (url) => {
+      if (url === page) return new Response(kbaPage, { status: 200 })
+      if (url === db) return new Response(kbaText, { status: 200 })
+      return new Response('', { status: 404 })
+    })
+    const cache = new Map()
+    const a = await fetchNorm({ law: 'TBNR', ref: 'TBNR 123624' }, { fetch, cache, date: '2026-12-21', ...noSleep })
+    const b = await fetchNorm({ law: 'TBNR', ref: 'TBNR 121172' }, { fetch, cache, date: '2026-12-21', ...noSleep })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(a.source_url).toBe(db)
+    expect(a.text).toContain('Regelsatz: 100,00 €')
+    expect(b.text).toContain('Sicherheitsgurt')
+    await expect(
+      fetchNorm({ law: 'TBNR', ref: '§ 1 TBNR' }, { fetch, cache, ...noSleep }),
+    ).rejects.toThrow(/TBNR/)
   })
 
   it('wirft bei HTTP ≠ 200', async () => {

@@ -19,6 +19,7 @@ export const SOURCES = {
   StVG: GII('stvg'),
   StVO: GII('stvo_2013'),
   BKatV: GII('bkatv_2013'),
+  FeV: GII('fev_2010'),
   OWiG: GII('owig_1968'),
   AufenthG: GII('aufenthg_2004'),
   AsylG: GII('asylvfg_1992'),
@@ -29,6 +30,8 @@ export const SOURCES = {
   BayVersG: BAYERN('BayVersG08'),
   // Immer die jüngste konsolidierte Fassung (CELEX 02019R0947-<Datum>), ermittelt über den Cellar-SPARQL-Endpunkt.
   'EU 2019/947': { type: 'eurlex', consolidatedPrefix: '02019R0947' },
+  // Bundeseinheitlicher Tatbestandskatalog: Datenbank-Textdatei, deren aktueller Link auf der KBA-Seite steht.
+  TBNR: { type: 'kba', pageUrl: 'https://www.kba.de/DE/Themen/ZentraleRegister/FAER/BT_KAT_OWI/btkat_node.html' },
 }
 
 const SPARQL_ENDPOINT = 'https://publications.europa.eu/webapi/rdf/sparql'
@@ -141,16 +144,192 @@ export function parseGiiXml(xml) {
     if (!enbez) continue
     const key = normalizeNormText(decodeEntities(enbez[1]))
     if (!/^(§|Art\b)/.test(key) || result.has(key)) continue
-    const textdaten = norm.match(/<textdaten>([\s\S]*?)<\/textdaten>/)
-    if (!textdaten) continue
-    const body = textdaten[1]
-      .replace(/<fussnoten\b[\s\S]*?<\/fussnoten>/g, ' ')
-      .replace(/<fussnoten\b[^>]*\/>/g, ' ')
-      .replace(/<FnR\b[^>]*\/>/g, '')
-      .replace(/<FnR\b[\s\S]*?<\/FnR>/g, '')
+    const body = giiTextBody(norm)
+    if (body === null) continue
     result.set(key, markupToText(body))
   }
   return result
+}
+
+/** Inhalt von `<textdaten>` ohne Fußnoten und Fußnotenverweise; `null`, wenn die Norm keinen Text hat. */
+function giiTextBody(norm) {
+  const textdaten = norm.match(/<textdaten>([\s\S]*?)<\/textdaten>/)
+  if (!textdaten) return null
+  return textdaten[1]
+    .replace(/<fussnoten\b[\s\S]*?<\/fussnoten>/g, ' ')
+    .replace(/<fussnoten\b[^>]*\/>/g, ' ')
+    .replace(/<FnR\b[^>]*\/>/g, '')
+    .replace(/<FnR\b[\s\S]*?<\/FnR>/g, '')
+}
+
+// ---------- Anlagen und Anhänge (gesetze-im-internet.de) ----------
+
+const CELL_SEP = ' | '
+const ROW_SEP = ' ‖ '
+const escapeMarkup = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+/** Zellen einer Tabellenzeile als Text; leere Zellen entfallen. */
+function rowCells(row) {
+  const cells = []
+  for (const m of row.matchAll(/<entry\b[^>]*?\/>|<entry\b[^>]*>([\s\S]*?)<\/entry>/g)) {
+    const text = m[1] === undefined ? '' : markupToText(m[1])
+    if (text) cells.push(text)
+  }
+  return cells
+}
+
+/**
+ * Anlagen und Anhänge eines GII-Gesetzes (Normen, deren `<enbez>` mit „Anlage“ bzw. „Anhang“ beginnt).
+ * Schlüssel: `<enbez>`, bei Anhängen mit Tabellentitel ergänzt um „Tabelle N“ (z. B. „Anhang Tabelle 1“).
+ * Wert: Markup aus `<textdaten>` ohne Fußnoten. Mehrdeutige Schlüssel werden mit `null` markiert.
+ */
+export function parseGiiAppendices(xml) {
+  const result = new Map()
+  for (const [norm] of xml.matchAll(/<norm\b[\s\S]*?<\/norm>/g)) {
+    const enbez = norm.match(/<enbez>([\s\S]*?)<\/enbez>/)
+    if (!enbez) continue
+    let key = normalizeNormText(decodeEntities(enbez[1]))
+    if (!/^(Anlage|Anhang)\b/.test(key)) continue
+    const titel = norm.match(/<titel\b[^>]*>([\s\S]*?)<\/titel>/)
+    const tabelle = titel && markupToText(titel[1]).match(/\bTabelle \d+\b/)
+    if (tabelle) key = `${key} ${tabelle[0]}`
+    const body = giiTextBody(norm)
+    if (body === null) continue
+    result.set(key, result.has(key) ? null : body)
+  }
+  return result
+}
+
+/** Volltext einer Anlage: Tabellenzellen getrennt durch „ | “, Tabellenzeilen durch „ ‖ “. */
+export function giiAppendixText(markup) {
+  const withRows = markup.replace(/<row\b[^>]*>([\s\S]*?)<\/row>/g, (_, row) => {
+    const cells = rowCells(row)
+    return cells.length ? ` ${escapeMarkup(cells.join(CELL_SEP))}${ROW_SEP}` : ' '
+  })
+  return normalizeNormText(markupToText(withRows).replace(/(\s*‖)+\s*$/, ''))
+}
+
+const LFD_NR = /^\d+[a-z]?(\.\d+[a-z]?)*$/
+
+/** Alle nicht leeren Zellen der Zeile sind fett (`<B>`) – so setzt der Bußgeldkatalog Zwischenüberschriften. */
+function isBoldRow(row) {
+  const filled = [...row.matchAll(/<entry\b[^>]*?\/>|<entry\b[^>]*>([\s\S]*?)<\/entry>/g)]
+    .map((m) => m[1] ?? '')
+    .filter((c) => markupToText(c))
+  return filled.length > 0 && filled.every((c) => /<B\b/.test(c))
+}
+
+/**
+ * Abschnitt einer laufenden Nummer aus dem Bußgeldkatalog (Anlage BKatV), z. B. „246“: alle Zeilen
+ * 246, 246.1, 246.2 … samt Fortsetzungszeilen ohne Nummer, davor Abschnittstitel (fahrlässig/vorsätzlich),
+ * Spaltenköpfe der Tabelle und die unmittelbar vorangehenden Zwischenüberschriften (fett).
+ */
+export function bkatSection(markup, nr) {
+  let abschnitt = ''
+  let head = ''
+  let headings = []
+  const rows = []
+  let prefix = null
+  let current = null
+  const re = /<Title\b[^>]*>([\s\S]*?)<\/Title>|<table\b[^>]*>|<thead\b[^>]*>([\s\S]*?)<\/thead>|<row\b[^>]*>([\s\S]*?)<\/row>/g
+  for (const m of markup.matchAll(re)) {
+    if (m[1] !== undefined) {
+      abschnitt = markupToText(m[1])
+    } else if (m[0].startsWith('<table')) {
+      head = ''
+      headings = []
+    } else if (m[2] !== undefined) {
+      head = [...m[2].matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)].map((r) => rowCells(r[1]).join(CELL_SEP)).filter(Boolean).join(ROW_SEP)
+    } else {
+      const cells = rowCells(m[3])
+      if (cells.length === 0) continue
+      if (!LFD_NR.test(cells[0])) {
+        // Ohne Nummer: fett gesetzt = Zwischenüberschrift, sonst Fortsetzung der vorigen Zeile (z. B. lange StVO-Spalte).
+        if (isBoldRow(m[3])) headings.push(cells.join(CELL_SEP))
+        else if (current === nr) rows.push(cells.join(CELL_SEP))
+        continue
+      }
+      current = cells[0].split('.')[0]
+      if (current === nr) {
+        if (prefix === null) prefix = [abschnitt, head, ...headings].filter(Boolean)
+        rows.push(cells.join(CELL_SEP))
+      }
+      headings = []
+    }
+  }
+  if (rows.length === 0) throw new Error(`Bußgeldkatalog: laufende Nummer ${nr} nicht gefunden`)
+  return normalizeNormText([...prefix, ...rows].join(ROW_SEP))
+}
+
+// ---------- KBA: Bundeseinheitlicher Tatbestandskatalog ----------
+
+/** Absoluter Link auf die Datenbank-Textdatei („bet_datenbank_…txt“) auf der KBA-Katalogseite. */
+export function findKbaDatabaseUrl(html, pageUrl) {
+  const links = new Set(
+    [...html.matchAll(/href="([^"]*bet_datenbank[^"]*\.txt[^"]*)"/g)].map((m) => new URL(decodeEntities(m[1]), pageUrl).href),
+  )
+  if (links.size !== 1) throw new Error(`KBA: ${links.size} Links auf die Datenbank-Textdatei gefunden, erwartet genau einen`)
+  return [...links][0]
+}
+
+const KBA_FIELDS = 30
+
+/**
+ * Parst die Datenbank-Textdatei des Tatbestandskatalogs (UTF-8, Felder durch „^“ getrennt, eine Fassung je Zeile).
+ * Feldbelegung (abgeglichen mit der Druckfassung, Spalten TBNR, Tatbestandstext, FaP-Pkt, Euro, FV):
+ * 0 TBNR · 1–5 Tatbestandstext · 6–7 Rechtsgrundlagen · 8 FaP-Kategorie (A/B) · 9 Punkte · 10 Euro · 11 Cent ·
+ * 12 Fahrzeugart · 15 gültig bis · 16 gültig ab · 17 Fahrverbot („1 M“) · 20 Tabelle · 21/22 Tabellenwerte.
+ */
+export function parseKbaDatabase(text) {
+  return text
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== '')
+    .map((line, i) => {
+      const f = line.split('^')
+      if (f.length !== KBA_FIELDS || !/^\d{6}$/.test(f[0])) {
+        throw new Error(`KBA-Datenbank Zeile ${i + 1}: ${f.length} Felder bzw. keine TBNR (erwartet ${KBA_FIELDS} Felder)`)
+      }
+      const join = (a, b) => normalizeNormText(f.slice(a, b + 1).filter((v) => v.trim()).join(' '))
+      return {
+        tbnr: f[0],
+        tatbestand: join(1, 5),
+        rechtsgrundlagen: join(6, 7),
+        kategorie: f[8].trim(),
+        punkte: f[9].trim(),
+        euro: f[10].trim(),
+        cent: f[11].trim(),
+        fahrzeugart: f[12].trim(),
+        gueltigBis: f[15].trim(),
+        gueltigAb: f[16].trim(),
+        fahrverbot: f[17].trim(),
+        tabelle: f[20].trim(),
+        von: f[21].trim(),
+        bis: f[22].trim(),
+      }
+    })
+}
+
+/** Die am Stichtag (`JJJJ-MM-TT`) gültige Fassung einer TBNR; wirft bei keiner oder mehreren. */
+export function selectKbaRecord(records, tbnr, date) {
+  const hits = records.filter((r) => r.tbnr === tbnr && r.gueltigAb <= date && date <= r.gueltigBis)
+  if (hits.length !== 1) throw new Error(`TBNR ${tbnr}: ${hits.length} am ${date} gültige Fassungen im KBA-Katalog`)
+  return hits[0]
+}
+
+/** Katalogzeile als Normtext: Tatbestand, Fahrzeugart, Tabelle, Rechtsgrundlagen, FaP-Pkt, Regelsatz, Fahrverbot. */
+export function renderKbaRecord(r) {
+  const parts = [`TBNR ${r.tbnr} (gültig ab ${r.gueltigAb}): ${r.tatbestand}`]
+  if (r.fahrzeugart) parts.push(`Fahrzeugart: ${r.fahrzeugart}.`)
+  // Tabellenwerte unverändert: ihre Bedeutung hängt von der Tabelle ab (z. B. km/h-Bereich oder Geschwindigkeit/Abstandszehntel).
+  if (r.tabelle) parts.push(`Tabelle ${r.tabelle} (Tabellenwerte ${r.von}; ${r.bis}).`)
+  parts.push(`Rechtsgrundlagen: ${r.rechtsgrundlagen.replace(/;$/, '')}.`)
+  parts.push(`FaP-Kategorie: ${r.kategorie || 'keine'}. Punkte: ${r.punkte || '0'}.`)
+  parts.push(`Regelsatz: ${r.euro},${r.cent || '00'} €.`)
+  const fv = r.fahrverbot.match(/^(\d+) M$/)
+  if (r.fahrverbot && !fv) throw new Error(`TBNR ${r.tbnr}: Fahrverbot „${r.fahrverbot}“ nicht lesbar`)
+  parts.push(`Fahrverbot: ${fv ? `${fv[1]} ${fv[1] === '1' ? 'Monat' : 'Monate'}` : 'keins'}.`)
+  return normalizeNormText(parts.join(' '))
 }
 
 // ---------- gesetze-bayern.de ----------
@@ -230,7 +409,20 @@ async function loadGiiLaw(source, opts) {
   const files = unzipSync(new Uint8Array(await res.arrayBuffer()))
   const xmlName = Object.keys(files).find((n) => n.toLowerCase().endsWith('.xml'))
   if (!xmlName) throw new Error(`${source.url}: keine XML-Datei im ZIP`)
-  return parseGiiXml(new TextDecoder('utf-8').decode(files[xmlName]))
+  const xml = new TextDecoder('utf-8').decode(files[xmlName])
+  return { norms: parseGiiXml(xml), appendices: parseGiiAppendices(xml) }
+}
+
+/**
+ * Fundstelle einer Anlage bzw. eines Anhangs: „Anlage 13 FeV“, „Anlage BKatV Nr. 246“ (Abschnitt einer
+ * laufenden Nummer des Bußgeldkatalogs), „Anhang BKatV Tabelle 1“. `null`, wenn keine solche Fundstelle.
+ */
+function parseAppendixRef(ref) {
+  const m = String(ref).match(
+    /^\s*(Anlage|Anhang)(?:\s+(\d+[a-z]?))?\s+[A-Za-zÄÖÜäöüß][^\s]*(?:\s+Nr\.\s*(\d+[a-z]?)|\s+(Tabelle\s+\d+))?\s*$/,
+  )
+  if (!m) return null
+  return { key: [m[1], m[2], m[4]].filter(Boolean).join(' '), nr: m[3] }
 }
 
 async function findLatestConsolidatedCelex(prefix, opts) {
@@ -270,31 +462,56 @@ async function loadCellarHtml(celex, opts) {
 /**
  * Holt den amtlichen Text einer ganzen Norm (Paragraf bzw. Artikel).
  * @param {{law: string, ref: string}} spec  z. B. {law: 'StGB', ref: '§ 242 StGB'}
- * @param {{fetch?, sleep?, cache?: Map, tries?: number}} [opts]  Test-Hooks; `cache` hält geladene Quellen pro Lauf.
+ * Fundstellen: „§ 242 StGB“, „Art. 13 PAG“; bei GII-Gesetzen auch „Anlage 13 FeV“, „Anlage BKatV Nr. 246“,
+ * „Anhang BKatV Tabelle 1“; beim KBA-Katalog (law „TBNR“) „TBNR 123624“ (am Stichtag `date` gültige Fassung).
+ * @param {{fetch?, sleep?, cache?: Map, tries?: number, date?: string}} [opts]  Test-Hooks; `cache` hält geladene Quellen pro Lauf.
  * @returns {Promise<{ref: string, source_url: string, text: string, text_hash: string}>}
  */
 export async function fetchNorm({ law, ref }, opts = {}) {
   const source = SOURCES[law]
   if (!source) throw new Error(`Unbekanntes Gesetz „${law}“ (bekannt: ${Object.keys(SOURCES).join(', ')})`)
-  const { kind, number } = parseRef(ref)
   const cache = opts.cache ?? defaultCache
+  const appendixRef = source.type === 'gii' ? parseAppendixRef(ref) : null
   let text
   let sourceUrl
 
-  if (source.type === 'gii') {
+  if (source.type === 'kba') {
+    const m = String(ref).match(/^TBNR (\d{6})$/)
+    if (!m) throw new Error(`Fundstelle nicht lesbar: „${ref}“ (erwartet „TBNR 123456“)`)
+    const html = await cached(cache, source.pageUrl, async () =>
+      (await expectOk(await fetchWithRetry(source.pageUrl, opts), source.pageUrl)).text(),
+    )
+    sourceUrl = findKbaDatabaseUrl(html, source.pageUrl)
+    const records = await cached(cache, sourceUrl, async () =>
+      parseKbaDatabase(await (await expectOk(await fetchWithRetry(sourceUrl, opts), sourceUrl)).text()),
+    )
+    const date = opts.date ?? new Date().toISOString().slice(0, 10)
+    text = renderKbaRecord(selectKbaRecord(records, m[1], date))
+  } else if (appendixRef) {
+    const { key, nr } = appendixRef
     sourceUrl = source.url
-    const norms = await cached(cache, sourceUrl, () => loadGiiLaw(source, opts))
+    const { appendices } = await cached(cache, sourceUrl, () => loadGiiLaw(source, opts))
+    const markup = appendices.get(key)
+    if (markup === undefined) throw new Error(`${ref}: ${key} nicht in ${sourceUrl} gefunden`)
+    if (markup === null) throw new Error(`${ref}: ${key} ist in ${sourceUrl} mehrdeutig`)
+    text = nr ? bkatSection(markup, nr) : giiAppendixText(markup)
+  } else if (source.type === 'gii') {
+    const { kind, number } = parseRef(ref)
+    sourceUrl = source.url
+    const { norms } = await cached(cache, sourceUrl, () => loadGiiLaw(source, opts))
     const keys = kind === '§' ? [`§ ${number}`] : [`Art. ${number}`, `Art ${number}`]
     const key = keys.find((k) => norms.has(k))
     if (!key) throw new Error(`${ref}: ${keys[0]} nicht in ${sourceUrl} gefunden`)
     text = norms.get(key)
   } else if (source.type === 'bayern') {
+    const { number } = parseRef(ref)
     sourceUrl = `https://www.gesetze-bayern.de/Content/Document/${source.doc}-${number}`
     const html = await cached(cache, sourceUrl, async () =>
       (await expectOk(await fetchWithRetry(sourceUrl, opts), sourceUrl)).text(),
     )
     text = parseBayernHtml(html)
   } else {
+    const { number } = parseRef(ref)
     const celex = await cached(cache, `sparql:${source.consolidatedPrefix}`, () =>
       findLatestConsolidatedCelex(source.consolidatedPrefix, opts),
     )
