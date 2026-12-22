@@ -88,7 +88,9 @@ export async function fetchWithRetry(url, opts = {}) {
     timeoutMs = 120_000,
   } = opts
   let lastError
+  let lastStatus
   for (let attempt = 1; attempt <= tries; attempt++) {
+    lastStatus = undefined
     try {
       const res = await fetchImpl(url, {
         headers: { 'User-Agent': USER_AGENT, ...headers },
@@ -96,6 +98,7 @@ export async function fetchWithRetry(url, opts = {}) {
         signal: AbortSignal.timeout(timeoutMs),
       })
       if (res.status >= 500) {
+        lastStatus = res.status
         lastError = new Error(`HTTP ${res.status}`)
       } else {
         const nullBody = [101, 204, 205, 304].includes(res.status)
@@ -108,7 +111,9 @@ export async function fetchWithRetry(url, opts = {}) {
     if (attempt < tries) await sleep(1000 * 2 ** (attempt - 1))
   }
   const detail = lastError?.cause?.code ?? lastError?.message ?? String(lastError)
-  throw new Error(`Abruf ${url} fehlgeschlagen nach ${tries} Versuchen: ${detail}`)
+  const message = `Abruf ${url} fehlgeschlagen nach ${tries} Versuchen: ${detail}`
+  // Der Server hat geantwortet (5xx): wie jedes andere Nicht-2xx eine unlesbare Quelle, kein Netzfehler.
+  throw lastStatus ? new SourceUnreadableError(message) : new Error(message)
 }
 
 // ---------- Text aus XML/HTML ----------
@@ -533,6 +538,8 @@ function parseSourceId(id) {
  * Fundstellen: „§ 242 StGB“, „Art. 13 PAG“; bei GII-Gesetzen auch „Anlage 13 FeV“, „Anlage BKatV Nr. 246“,
  * „Anhang BKatV Tabelle 1“; beim KBA-Katalog (law „TBNR“) „TBNR 123624“ (am Stichtag `date` gültige Fassung).
  * @param {{fetch?, sleep?, cache?: Map, tries?: number, date?: string}} [opts]  Test-Hooks; `cache` hält geladene Quellen pro Lauf.
+ * Ohne `cache` gilt ein modulweiter Cache ohne Verfall (für die kurzlebige CLI). Aufrufer in langlebigen Prozessen
+ * (Edge Function) müssen je Aufruf `cache: new Map()` übergeben, sonst vergleichen sie gegen alte Dokumente.
  * @returns {Promise<{ref: string, source_url: string, text: string, text_hash: string}>}
  */
 export async function fetchNorm({ law, ref }, opts = {}) {
@@ -543,6 +550,7 @@ export async function fetchNorm({ law, ref }, opts = {}) {
  * Wie `fetchNorm`, aber über die Quellkennung (Spalte `norms.source`) statt über den Gesetzesnamen.
  * Wirft `NormMissingError`, `SourceUnreadableError` oder – bei Netzfehlern – den Fehler aus `fetchWithRetry`.
  * @param {{source: string, ref: string}} spec  z. B. {source: 'gii:stgb', ref: '§ 242 StGB'}
+ * @param {object} [opts]  wie bei `fetchNorm`; in langlebigen Prozessen (Edge Function) je Aufruf `cache: new Map()` übergeben.
  */
 export async function fetchNormBySource({ source: sourceId, ref }, opts = {}) {
   const source = parseSourceId(sourceId)

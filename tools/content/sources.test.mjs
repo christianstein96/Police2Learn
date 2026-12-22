@@ -593,6 +593,14 @@ describe('fetchNormBySource', () => {
     })
   })
 
+  it('wirft SourceUnreadableError, wenn auch der letzte Versuch 5xx liefert', async () => {
+    const fetch = respond('busy', 503)
+    const error = await get('gii:stgb', '§ 242 StGB', fetch, { tries: 2 }).catch((e) => e)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(error).toBeInstanceOf(SourceUnreadableError)
+    expect(error.message).toMatch(/HTTP 503/)
+  })
+
   it('lässt Netzfehler als bisherige Fehler durch', async () => {
     const fetch = vi.fn().mockRejectedValue(new TypeError('fetch failed'))
     const error = await get('gii:stgb', '§ 242 StGB', fetch, { tries: 1 }).catch((e) => e)
