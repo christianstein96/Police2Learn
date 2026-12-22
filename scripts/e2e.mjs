@@ -71,7 +71,8 @@ try {
   await page.getByRole('button', { name: 'Senden' }).click();
   check(true, 'Fehler gemeldet');
   // Rest der Warteschlange bewerten bis Auswertung
-  for (let i = 0; i < 10; i++) {
+  // Ende ist die Auswertung (Warteschlange leer oder Zeit abgelaufen); die Obergrenze verhindert nur Endlosschleifen
+  for (let i = 0; i < 500; i++) {
     await onNextCard();
     if (await page.getByRole('heading', { name: 'Auswertung' }).isVisible()) break;
     await rateOne(i % 2 === 0);
