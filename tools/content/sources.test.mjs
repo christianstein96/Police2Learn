@@ -264,7 +264,7 @@ describe('KBA-Tatbestandskatalog', () => {
   const records = parseKbaDatabase(kbaText)
 
   it('liest alle Zeilen mit 30 Feldern', () => {
-    expect(records).toHaveLength(21)
+    expect(records).toHaveLength(26)
     expect(records[0].tbnr).toMatch(/^\d{6}$/)
     expect(() => parseKbaDatabase('123456^zu wenig')).toThrow(/Felder/)
   })
@@ -280,6 +280,13 @@ describe('KBA-Tatbestandskatalog', () => {
     expect(text).toMatch(/^TBNR 123625 \(gültig ab 2021-07-28\): Sie benutzten als Führer des Kraftfahrzeuges ein elektronisches Gerät/)
     expect(text).toContain('Rechtsgrundlagen: § 23 Abs. 1a, § 1 Abs. 2, § 49 StVO; § 24 Abs. 1, 3 Nr. 5, § 25 StVG; 246.2 BKat; § 4 Abs. 1 BKatV; § 19 OWiG.')
     expect(text).toContain('FaP-Kategorie: A. Punkte: 2. Regelsatz: 150,00 €. Fahrverbot: 1 Monat.')
+  })
+
+  it('gibt zusätzlich den Drucktext (Felder 23–29) aus, z. B. mit dem Geschwindigkeitsbereich', () => {
+    const text = renderKbaRecord(selectKbaRecord(records, '104600', '2026-12-21'))
+    expect(text).toContain('Drucktext: Sie hielten bei einer Geschwindigkeit von *)... km/h (81 - 100 km/h)')
+    expect(text).toContain('des halben Tachowertes. Toleranzen sind zu Ihren Gunsten berücksichtigt.')
+    expect(text.indexOf('Drucktext:')).toBeGreaterThan(text.indexOf('Fahrverbot: keins.'))
   })
 
   it('gibt Tabelle mit unveränderten Tabellenwerten und Fahrzeugart aus; ohne Kategorie und Fahrverbot', () => {

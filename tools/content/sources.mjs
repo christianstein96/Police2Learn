@@ -278,7 +278,8 @@ const KBA_FIELDS = 30
  * Parst die Datenbank-Textdatei des Tatbestandskatalogs (UTF-8, Felder durch „^“ getrennt, eine Fassung je Zeile).
  * Feldbelegung (abgeglichen mit der Druckfassung, Spalten TBNR, Tatbestandstext, FaP-Pkt, Euro, FV):
  * 0 TBNR · 1–5 Tatbestandstext · 6–7 Rechtsgrundlagen · 8 FaP-Kategorie (A/B) · 9 Punkte · 10 Euro · 11 Cent ·
- * 12 Fahrzeugart · 15 gültig bis · 16 gültig ab · 17 Fahrverbot („1 M“) · 20 Tabelle · 21/22 Tabellenwerte.
+ * 12 Fahrzeugart · 15 gültig bis · 16 gültig ab · 17 Fahrverbot („1 M“) · 20 Tabelle · 21/22 Tabellenwerte ·
+ * 23–29 Drucktext (Tatbestandstext und Rechtsgrundlagen der Druckfassung).
  */
 export function parseKbaDatabase(text) {
   return text
@@ -306,6 +307,7 @@ export function parseKbaDatabase(text) {
         tabelle: f[20].trim(),
         von: f[21].trim(),
         bis: f[22].trim(),
+        drucktext: join(23, 29),
       }
     })
 }
@@ -317,7 +319,7 @@ export function selectKbaRecord(records, tbnr, date) {
   return hits[0]
 }
 
-/** Katalogzeile als Normtext: Tatbestand, Fahrzeugart, Tabelle, Rechtsgrundlagen, FaP-Pkt, Regelsatz, Fahrverbot. */
+/** Katalogzeile als Normtext: Tatbestand, Fahrzeugart, Tabelle, Rechtsgrundlagen, FaP-Pkt, Regelsatz, Fahrverbot, Drucktext. */
 export function renderKbaRecord(r) {
   const parts = [`TBNR ${r.tbnr} (gültig ab ${r.gueltigAb}): ${r.tatbestand}`]
   if (r.fahrzeugart) parts.push(`Fahrzeugart: ${r.fahrzeugart}.`)
@@ -329,6 +331,8 @@ export function renderKbaRecord(r) {
   const fv = r.fahrverbot.match(/^(\d+) M$/)
   if (r.fahrverbot && !fv) throw new Error(`TBNR ${r.tbnr}: Fahrverbot „${r.fahrverbot}“ nicht lesbar`)
   parts.push(`Fahrverbot: ${fv ? `${fv[1]} ${fv[1] === '1' ? 'Monat' : 'Monate'}` : 'keins'}.`)
+  // Drucktext wie in der Druckfassung (Zeilen unverändert, Silbentrennung bleibt), enthält z. B. „(81 - 100 km/h)“.
+  if (r.drucktext) parts.push(`Drucktext: ${r.drucktext}`)
   return normalizeNormText(parts.join(' '))
 }
 
