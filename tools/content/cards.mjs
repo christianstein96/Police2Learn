@@ -1,6 +1,6 @@
 import { hashNormText } from './norm-text.mjs'
 
-/** Die 15 short_names aus supabase/seed_testkarten.sql. */
+/** Die 15 short_names aus supabase/seed_katalog.sql. */
 export const LAWS = [
   'PAG', 'StPO', 'StGB', 'BtMG', 'StVG', 'StVO', 'TBNR', 'OWiG',
   'BayVersG', 'AufenthG', 'AsylG', 'FreizügG/EU', 'LuftVG', 'LuftVO', 'EU 2019/947',

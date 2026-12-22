@@ -1,4 +1,4 @@
--- Seed: Kategorien/Gesetze laut Spec 5.1 und je 2 Platzhalter-Testkarten
+-- Seed: Katalog (Kategorien/Gesetze laut Spec 5.1); Karten kommen aus content/ und stehen nicht im Repo
 
 insert into public.categories(name, sort) values
   ('Eingriffsrecht', 1),
@@ -25,7 +25,3 @@ insert into public.laws(category_id, short_name, full_name, sort) values
   ((select id from public.categories where name='Drohnenrecht'), 'LuftVG', 'Luftverkehrsgesetz', 13),
   ((select id from public.categories where name='Drohnenrecht'), 'LuftVO', 'Luftverkehrs-Ordnung', 14),
   ((select id from public.categories where name='Drohnenrecht'), 'EU 2019/947', 'EU-Durchführungsverordnung 2019/947 (Betrieb unbemannter Luftfahrzeuge)', 15);
-
-insert into public.cards(law_id, kind, front, back, explanation, norm_ref)
-select l.id, k.kind, 'Testkarte – wird ersetzt', 'Testkarte – wird ersetzt', 'Testkarte – wird ersetzt', 'Testkarte'
-from public.laws l cross join (values ('wissen'), ('fall')) as k(kind);
