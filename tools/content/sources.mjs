@@ -521,7 +521,8 @@ export async function fetchNorm({ law, ref }, opts = {}) {
     )
     sourceUrl = eurLexUrl(celex)
     const html = await cached(cache, sourceUrl, () => loadCellarHtml(celex, opts))
-    text = parseEurLexArticle(html, Number.parseInt(number, 10))
+    // volle Nummer: „4a“ darf nie still den Text von Art. 4 liefern
+    text = parseEurLexArticle(html, number)
   }
 
   text = normalizeNormText(text)

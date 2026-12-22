@@ -370,6 +370,19 @@ describe('fetchNorm', () => {
     expect(n.text).toContain('der am 31. Dezember 2023 endet')
   })
 
+  it('wirft bei EU-Artikel mit Buchstabenzusatz, statt den Artikel ohne Zusatz zu liefern', async () => {
+    const fetch = vi.fn(async (url) =>
+      url.includes('sparql')
+        ? new Response(JSON.stringify({ results: { bindings: [{ celex: { value: '02019R0947-20250501' } }] } }), {
+            status: 200,
+          })
+        : new Response(consolidatedHtml, { status: 200 }),
+    )
+    await expect(
+      fetchNorm({ law: 'EU 2019/947', ref: 'Art. 4a VO (EU) 2019/947' }, { fetch, cache: new Map(), ...noSleep }),
+    ).rejects.toThrow(/Artikel 4a nicht gefunden/)
+  })
+
   it('holt Abschnitte der BKatV-Anlage, Anhang-Tabellen und Anlage 13 FeV', async () => {
     const bkatvZip = zipSync({ 'BJNR049800013.xml': strToU8(bkatvXml) })
     const fevZip = zipSync({ 'BJNR198000010.xml': strToU8(fevXml) })
