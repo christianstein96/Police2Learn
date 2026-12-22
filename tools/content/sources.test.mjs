@@ -18,6 +18,10 @@ import {
   fetchNorm,
   lawFileName,
   SOURCES,
+  sourceForLaw,
+  fetchNormBySource,
+  NormMissingError,
+  SourceUnreadableError,
 } from './sources.mjs'
 import { hashNormText } from './norm-text.mjs'
 
@@ -335,7 +339,8 @@ describe('fetchNorm', () => {
   })
 
   it('nutzt für BayVersG die Dokumentkennung BayVersG08', async () => {
-    const fetch = vi.fn(async () => new Response(bayernHtml, { status: 200 }))
+    const html = bayernHtml.replace('<div class="absatz paranr">Art. 13</div>', '<div class="absatz paranr">Art. 15</div>')
+    const fetch = vi.fn(async () => new Response(html, { status: 200 }))
     await fetchNorm({ law: 'BayVersG', ref: 'Art. 15 BayVersG' }, { fetch, cache: new Map(), ...noSleep })
     expect(fetch.mock.calls[0][0]).toBe('https://www.gesetze-bayern.de/Content/Document/BayVersG08-15')
   })
@@ -440,6 +445,9 @@ describe('fetchNorm', () => {
     await expect(
       fetchNorm({ law: 'PAG', ref: 'Art. 1 PAG' }, { fetch, cache: new Map(), ...noSleep }),
     ).rejects.toThrow(/40 Zeichen/)
+    await expect(
+      fetchNorm({ law: 'PAG', ref: 'Art. 1 PAG' }, { fetch, cache: new Map(), ...noSleep }),
+    ).rejects.toThrow(NormMissingError)
   })
 
   it('wirft bei unbekanntem Gesetz oder unlesbarer Fundstelle', async () => {
@@ -455,5 +463,141 @@ describe('lawFileName', () => {
     expect(lawFileName('StGB')).toBe('stgb')
     expect(lawFileName('FreizügG/EU')).toBe('freizuegg-eu')
     expect(lawFileName('EU 2019/947')).toBe('eu-2019-947')
+  })
+})
+
+describe('sourceForLaw', () => {
+  it('liefert die Quellkennung zu jedem Gesetz', () => {
+    expect(sourceForLaw('StGB')).toBe('gii:stgb')
+    expect(sourceForLaw('PAG')).toBe('bayern:BayPAG')
+    expect(sourceForLaw('BayVersG')).toBe('bayern:BayVersG08')
+    expect(sourceForLaw('EU 2019/947')).toBe('eu:02019R0947')
+    expect(sourceForLaw('TBNR')).toBe('kba')
+    for (const law of Object.keys(SOURCES)) expect(sourceForLaw(law)).toMatch(/^(gii:|bayern:|eu:|kba$)/)
+  })
+
+  it('wirft bei unbekanntem Gesetz', () => {
+    expect(() => sourceForLaw('XYZ')).toThrow(/XYZ/)
+  })
+})
+
+describe('fetchNormBySource', () => {
+  const zip = (xml) => zipSync({ 'x.xml': strToU8(xml) })
+  const respond = (body, status = 200) => vi.fn(async () => new Response(body, { status }))
+  const get = (source, ref, fetch, more = {}) =>
+    fetchNormBySource({ source, ref }, { fetch, cache: new Map(), ...noSleep, ...more })
+
+  it('liefert für eine GII-Kennung dasselbe wie fetchNorm', async () => {
+    const stgb = '<dokumente><norm><metadaten><enbez>§ 242</enbez></metadaten><textdaten><text><Content><P>' +
+      '(1) Wer eine fremde bewegliche Sache einem anderen in der Absicht wegnimmt, wird bestraft.' +
+      '</P></Content></text></textdaten></norm></dokumente>'
+    const bySource = await get('gii:stgb', '§ 242 StGB', respond(zip(stgb)))
+    const byLaw = await fetchNorm({ law: 'StGB', ref: '§ 242 StGB' }, { fetch: respond(zip(stgb)), cache: new Map(), ...noSleep })
+    expect(bySource).toEqual(byLaw)
+    expect(bySource.source_url).toBe('https://www.gesetze-im-internet.de/stgb/xml.zip')
+    expect(bySource.text).toContain('fremde bewegliche Sache')
+  })
+
+  it('wirft bei unbekannter Kennung, ohne abzurufen', async () => {
+    const fetch = vi.fn()
+    for (const source of ['ftp:x', 'gii', 'gii:', 'bayern:', 'eu:', 'kba:x', '']) {
+      await expect(get(source, '§ 1 X', fetch)).rejects.toThrow(/Quelle/)
+    }
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  describe('NormMissingError: Dokument lesbar, Norm fehlt', () => {
+    it('GII: angefragter § fehlt', async () => {
+      await expect(get('gii:btmg_1981', '§ 999 BtMG', respond(zip(giiXml)))).rejects.toThrow(NormMissingError)
+    })
+
+    it('GII: § ist nur noch „(weggefallen)“', async () => {
+      const xml = giiXml.replace(
+        '</dokumente>',
+        '<norm><metadaten><enbez>§ 30</enbez></metadaten><textdaten><text><Content><P>(weggefallen)</P></Content></text></textdaten></norm></dokumente>',
+      )
+      expect(xml).not.toBe(giiXml)
+      await expect(get('gii:btmg_1981', '§ 30 BtMG', respond(zip(xml)))).rejects.toThrow(NormMissingError)
+    })
+
+    it('GII: Anlage, Anhang-Tabelle oder laufende Nummer fehlt', async () => {
+      for (const ref of ['Anlage 7 BKatV', 'Anhang BKatV Tabelle 9', 'Anlage BKatV Nr. 999']) {
+        await expect(get('gii:bkatv_2013', ref, respond(zip(bkatvXml)))).rejects.toThrow(NormMissingError)
+      }
+    })
+
+    it('EUR-Lex: Artikel fehlt, andere Artikel sind da', async () => {
+      const fetch = vi.fn(async (url) =>
+        url.includes('sparql')
+          ? Response.json(sparqlJson('02019R0947-20250501'))
+          : new Response(consolidatedHtml, { status: 200 }),
+      )
+      await expect(get('eu:02019R0947', 'Art. 99 VO', fetch)).rejects.toThrow(NormMissingError)
+    })
+
+    it('KBA: keine am Stichtag gültige Fassung', async () => {
+      const fetch = vi.fn(async (url) => new Response(url.includes('bet_datenbank') ? kbaText : kbaPage, { status: 200 }))
+      await expect(get('kba', 'TBNR 999999', fetch, { date: '2026-12-21' })).rejects.toThrow(NormMissingError)
+    })
+  })
+
+  describe('SourceUnreadableError: Quelle nicht auswertbar', () => {
+    it('GII: leeres oder kaputtes XML im ZIP', async () => {
+      for (const xml of ['', '<dokumente><norm><metadaten><enbez>§ 29</enb']) {
+        await expect(get('gii:btmg_1981', '§ 29 BtMG', respond(zip(xml)))).rejects.toThrow(SourceUnreadableError)
+      }
+    })
+
+    it('GII: kein ZIP', async () => {
+      await expect(get('gii:btmg_1981', '§ 29 BtMG', respond('<html>Wartung</html>'))).rejects.toThrow(SourceUnreadableError)
+    })
+
+    it('GII-Anlage: keine laufende Nummer lesbar', async () => {
+      const xml = '<dokumente><norm><metadaten><enbez>Anlage</enbez></metadaten><textdaten><text><Content><P>leer</P></Content></text></textdaten></norm></dokumente>'
+      await expect(get('gii:bkatv_2013', 'Anlage BKatV Nr. 246', respond(zip(xml)))).rejects.toThrow(SourceUnreadableError)
+    })
+
+    it('Bayern: Überschrift zeigt einen anderen Artikel', async () => {
+      const html = bayernHtml.replace('<div class="absatz paranr">Art. 13</div>', '<div class="absatz paranr">Art. 14</div>')
+      expect(html).not.toBe(bayernHtml)
+      await expect(get('bayern:BayPAG', 'Art. 13 PAG', respond(html))).rejects.toThrow(SourceUnreadableError)
+      await expect(get('bayern:BayPAG', 'Art. 1 PAG', respond(bayernHtml))).rejects.toThrow(SourceUnreadableError)
+    })
+
+    it('Bayern: Seite ohne Dokument-Body oder ohne Überschrift', async () => {
+      for (const html of ['<html>Wartung</html>', '<div class="cont"><p>Bitte später erneut versuchen, die Seite wird gewartet.</p></div>']) {
+        await expect(get('bayern:BayPAG', 'Art. 13 PAG', respond(html))).rejects.toThrow(SourceUnreadableError)
+      }
+    })
+
+    it('HTTP 404', async () => {
+      await expect(get('bayern:BayPAG', 'Art. 13 PAG', respond('x', 404))).rejects.toThrow(SourceUnreadableError)
+      await expect(get('gii:stgb', '§ 242 StGB', respond('x', 404))).rejects.toThrow(SourceUnreadableError)
+    })
+
+    it('EUR-Lex: Seite ohne Artikel oder keine konsolidierte Fassung', async () => {
+      const challenge = vi.fn(async (url) =>
+        url.includes('sparql') ? Response.json(sparqlJson('02019R0947-20250501')) : new Response('<html></html>', { status: 200 }),
+      )
+      await expect(get('eu:02019R0947', 'Art. 4 VO', challenge)).rejects.toThrow(SourceUnreadableError)
+      await expect(get('eu:02019R0947', 'Art. 4 VO', respond(JSON.stringify(sparqlJson())))).rejects.toThrow(SourceUnreadableError)
+      await expect(get('eu:02019R0947', 'Art. 4 VO', respond('<html>'))).rejects.toThrow(SourceUnreadableError)
+    })
+
+    it('KBA: Seite ohne Link oder unlesbare Datei', async () => {
+      await expect(get('kba', 'TBNR 123624', respond('<html></html>'))).rejects.toThrow(SourceUnreadableError)
+      for (const db of ['', '<html>Wartung</html>']) {
+        const fetch = vi.fn(async (url) => new Response(url.includes('bet_datenbank') ? db : kbaPage, { status: 200 }))
+        await expect(get('kba', 'TBNR 123624', fetch)).rejects.toThrow(SourceUnreadableError)
+      }
+    })
+  })
+
+  it('lässt Netzfehler als bisherige Fehler durch', async () => {
+    const fetch = vi.fn().mockRejectedValue(new TypeError('fetch failed'))
+    const error = await get('gii:stgb', '§ 242 StGB', fetch, { tries: 1 }).catch((e) => e)
+    expect(error).not.toBeInstanceOf(SourceUnreadableError)
+    expect(error).not.toBeInstanceOf(NormMissingError)
+    expect(error.message).toMatch(/fehlgeschlagen/)
   })
 })
