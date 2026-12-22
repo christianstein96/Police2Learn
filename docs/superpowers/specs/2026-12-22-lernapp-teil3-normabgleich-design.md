@@ -1,0 +1,175 @@
+# Design Teil 3: Täglicher Normabgleich und tägliche Claude-Sitzung
+
+Gehört zu: `2026-12-19-lernapp-design.md` (Abschnitte 5.1, 8, 9). Baut auf Teil 2 auf
+(`2026-12-20-lernapp-teil2-karten-design.md`) und berücksichtigt
+`docs/superpowers/notes/2026-12-22-hinweise-fuer-teil3.md`.
+
+## Zweck und Warum
+Der Auftraggeber (Bayerische Landespolizei, Streifendienst) will nichts selbst prüfen. Alle gehen davon aus,
+dass die Gesetze in der App aktuell sind. Teil 3 sorgt dafür, ohne dass jemand zuschaut:
+
+- Geänderte Normen fallen jeden Tag automatisch auf.
+- Betroffene Karten verschwinden sofort aus dem Lernen.
+- Eine tägliche Claude-Sitzung korrigiert sie, prüft Fehlermeldungen und baut Karten für neu angelegte Gesetze.
+
+## Ziele
+1. **Nächtlicher Abgleich (ohne Claude)**
+   - Läuft jede Nacht.
+   - Holt für jede Norm, auf die mindestens eine Karte verweist, den aktuellen Text aus der offiziellen
+     Quelle und vergleicht den Hash mit dem gespeicherten.
+   - Ergebnis je Norm: `ok`, `changed` oder `unchecked` (Quelle nicht erreichbar oder Netzfehler).
+   - Bei `changed`: Der neue Text wird gespeichert. Alle verknüpften aktiven Karten erhalten den Status
+     `hidden_law_change` und werden damit nicht mehr abgefragt.
+   - Bei `unchecked`: Die Karten bleiben aktiv. Die nächste Nacht prüft erneut.
+2. **Tägliche Claude-Sitzung (einmal täglich, über das Claude-Konto des Auftraggebers)**
+   - Sie läuft nach dem Abgleich und arbeitet drei Dinge ab:
+     a. Wegen Gesetzesänderung ausgeblendete Karten: an den neuen Normtext anpassen, den gespeicherten
+        Normtext und Hash auf den neuen Stand setzen und die Karte freischalten.
+     b. Offene Fehlermeldungen: gegen den Normtext prüfen. Danach die Karte korrigieren oder unverändert
+        freischalten. Beide Wege bekommen eine kurze Begründung (`resolution`).
+     c. Neu angelegte Gesetze, also Gesetze ohne Karten: offizielle Quelle ermitteln, 20–30 Karten nach den
+        Regeln aus Teil 2 bauen und die Normen speichern. Ab dann prüft der Abgleich das Gesetz mit.
+   - Was sie nicht sicher korrigieren kann, bleibt ausgeblendet und bekommt einen Vermerk mit Begründung
+     („konnte nicht automatisch korrigiert werden“). Beispiele: eine aufgehobene Norm, eine Meldung, die nur
+     mit Ermessen zu beantworten ist. Entscheidung des Auftraggebers: Variante a, „das was du sagst“.
+3. **Kasten „Letzte Prüfung“ in der Admin-Ansicht** (Auftraggeber: „ja passt“). Er zeigt:
+   - wann der Abgleich zuletzt gelaufen ist
+   - wie viele Normen ok, geändert oder ungeprüft sind
+   - welche Normen seit mehr als 3 Tagen ungeprüft sind
+   - wann die Claude-Sitzung zuletzt gelaufen ist, mit Kurzbilanz, z. B. „3 Karten korrigiert,
+     1 Meldung unbegründet, 1 Karte braucht dich“
+   - Karten mit Vermerk „konnte nicht automatisch korrigiert werden“, mit Link in den Karten-Editor
+4. Die Kollegen verbrauchen kein Claude-Kontingent. Die Sitzung läuft genau einmal täglich, unabhängig
+   von der Nutzerzahl.
+
+## Nicht-Ziele
+- Keine E-Mail- oder Push-Benachrichtigungen. Informiert wird nur in der App.
+- Kein „Stand“ und kein Prüfdatum auf den Karten.
+- Keine manuelle Freigabe einzelner Karten durch den Auftraggeber.
+- Keine Änderung am Lernablauf für Lernende.
+
+## Anti-Ziele (Fehlschlag, auch wenn es technisch läuft)
+- Eine Karte mit veraltetem oder falschem Inhalt wird abgefragt.
+- Lernstand geht verloren: Karten werden gelöscht und neu angelegt statt an Ort und Stelle geändert
+  (Hinweis I2).
+- Der Abgleich steht still oder meldet „alles ok“, obwohl er nicht geprüft hat. „Ungeprüft“ darf nie als
+  „ok“ erscheinen.
+- Die Claude-Sitzung hängt an Freigabe-Abfragen, die niemand beantwortet.
+- Karteninhalte oder Normtexte landen im Repository.
+
+## Ansätze
+- **A) Supabase Edge Function, zeitgesteuert über pg_cron: gewählt** vom Auftraggeber („Ja A“).
+  - Läuft bei den Daten.
+  - Der Auftraggeber muss keinen Schlüssel übergeben.
+  - Nicht von GitHubs 60-Tage-Abschaltung betroffen.
+  - Kosten: Die Abrufwerkzeuge werden für Deno angepasst. Der Abgleich läuft in Etappen, weil Funktionen
+    zeitlich begrenzt sind.
+- **B) GitHub Actions mit den vorhandenen Node-Werkzeugen: verworfen.**
+  - Der Service-Schlüssel müsste in GitHub hinterlegt werden.
+  - Zeitgesteuerte Abläufe in öffentlichen Repos werden nach 60 Tagen ohne Commit abgeschaltet.
+- **C) Die Claude-Sitzung macht den Abgleich mit: verworfen.**
+  - Täglich hoher Kontingentverbrauch.
+  - Keine zweite Instanz, die einen Ausfall bemerkt.
+- Für die Claude-Sitzung gibt es nur einen sinnvollen Weg: ein geplanter Auftrag (Claude Code
+  Scheduled Task) im Konto des Auftraggebers, mit diesem Repository und dem Supabase-Connector.
+
+## Festgelegtes Wie
+
+### Erreichbarkeit zuerst
+Erster Bauschritt: Eine minimale Edge Function ruft je eine Norm aus jeder Quelle ab:
+- gesetze-im-internet.de
+- gesetze-bayern.de
+- EUR-Lex/Cellar
+- KBA
+
+Erreicht Supabase eine Quelle nicht zuverlässig, wird nicht weitergebaut, bevor der Auftraggeber
+gefragt wurde. Das wurde ihm zugesagt.
+
+### Datenmodell (neue Migration)
+- `norms` bekommt neue Spalten:
+  - `source`: welche Abrufroutine zuständig ist, z. B. `gii:stgb`, `bayern:BayPAG`, `eu:32019R0947`,
+    `kba` (Hinweis M1). Die Spalte wird einmalig für alle bestehenden Normen befüllt.
+  - `checked_at`: letzter Abrufversuch
+  - `check_status`: `ok`, `changed` oder `unchecked`
+  - `unchecked_since`: Beginn einer Serie von `unchecked`
+  - `pending_text` und `pending_hash`: neuer Text bei `changed`, bis die Claude-Sitzung ihn übernimmt
+- `fetched_at` bleibt der Zeitpunkt, zu dem der gespeicherte Text abgerufen wurde (Hinweis M3).
+- `cards` bekommt `auto_fix_note text`, den Vermerk, wenn Claude die Karte nicht sicher korrigieren konnte.
+- Neue Tabelle `check_runs`: eine Zeile je nächtlichem Lauf.
+  - Felder: Start, Ende, je ein Zähler für ok, changed und unchecked, Fehlertext.
+  - Nur für Admins lesbar.
+- Neue Tabelle `claude_runs`: eine Zeile je Claude-Sitzung.
+  - Felder: Zeitpunkt, Zähler für korrigierte Karten, freigeschaltete Karten, unbegründete Meldungen,
+    Karten mit Vermerk, neue Gesetze; Kurztext.
+  - Nur für Admins lesbar.
+- RLS wie in 0006: nur Admin. Die Edge Function arbeitet mit der Service-Rolle.
+  Der Service-Schlüssel kommt nie ins Repository.
+
+### Nächtlicher Abgleich
+- **Zeitplan:** pg_cron startet ihn um 02:00 Uhr Europe/Berlin. pg_net ruft die Edge Function je Quelle
+  bzw. Gesetz einzeln auf, damit kein Aufruf das Zeitlimit reißt.
+- **Was geprüft wird:** nur Normen mit mindestens einer verknüpften Karte (Hinweis M6).
+- **Vergleich:** Es zählt nur der Hash von `normalizeNormText`. URLs werden nie verglichen (Hinweis M5).
+  Normalisierung und Hash sind dieselben wie in Teil 2. Das prüft ein Test gegen die gespeicherten Hashes
+  aller Normen.
+- **Einordnung:**
+  - Netzfehler oder ein Timeout nach Wiederholungen ergeben `unchecked`.
+  - Beim KBA ergibt „keine am Stichtag gültige Fassung“ `changed` (Hinweis M4).
+  - Liefert eine Seite eine unerwartete Struktur, etwa einen fehlenden Artikel oder eine falsche
+    Überschrift bei gesetze-bayern.de, ergibt das `unchecked` mit Fehlertext, nicht `changed`.
+    Sonst würden Karten wegen eines Parserfehlers ausgeblendet.
+- **Bei `changed`:** `pending_text` und `pending_hash` setzen. Alle verknüpften Karten mit Status `active`
+  auf `hidden_law_change` setzen und `updated_at` aktualisieren, damit die Geräte sie beim nächsten
+  Abgleich ausblenden. Karten mit `hidden_report` bleiben so.
+- **Code:** Die Abrufwerkzeuge aus `tools/content/sources.mjs` werden so aufgeteilt, dass Node-Tests und
+  Edge Function denselben Parser-Code verwenden. Es gibt keine zweite Implementierung.
+
+### Tägliche Claude-Sitzung
+- **Zeitplan:** ein Scheduled Task, der bei jedem Lauf eine frische Sitzung startet, täglich um 05:17 Uhr
+  Europe/Berlin.
+  - Er hat dieses Repository und nur den Supabase-Connector.
+  - Er arbeitet nur im Projekt `ncxluhrsnjvjgcbgijzr`.
+- **Arbeitsanweisung:** Die Sitzung folgt einer im Repository abgelegten Anleitung, einem Runbook als
+  Skill bzw. Dokument unter `.claude/`. Die Anleitung enthält:
+  - Reihenfolge a, b, c
+  - Regeln aus Teil 2: nur amtliche Quellen, Fundstelle, Mix, kein „Stand“, Streifenpraxis
+  - Änderungen nur per Update an der Karten-ID, Normen per Upsert, `card_norms` nur um die Unterschiede
+    ändern (Hinweis I2)
+  - SQL immer direkt aus einer Datei ausführen, nie abschreiben
+- **Zweitprüfung:** Jede geänderte, freigeschaltete oder neue Karte prüft ein zweiter, unabhängiger
+  Durchgang gegen den Normtext, bevor sie aktiv wird. Das ist dieselbe Regel wie in Teil 2.
+- **Übernahme eines geänderten Normtexts:** `text` und `text_hash` werden durch `pending_*` ersetzt,
+  `fetched_at` neu gesetzt und `pending_*` geleert. Das geschieht erst, wenn alle Karten dieser Norm
+  korrigiert oder mit Vermerk versehen sind.
+- **Bilanz:** Am Ende schreibt die Sitzung eine Zeile in `claude_runs`. Gibt es nichts zu tun, endet sie
+  sofort nach dieser Zeile.
+- **Keine Freigabe-Abfragen:** Erlaubnisregeln in `.claude/settings.json` im Repository. Sie umfassen die
+  Supabase-MCP-Werkzeuge und die nötigen Befehle (node, npm test, git). Sie gelten nur für dieses
+  Repository.
+- **Kein Inhalt in Git:** Karteninhalte und Normtexte gehen nur in die Datenbank. Arbeitsdateien liegen
+  außerhalb des Repositorys oder im gitignorierten `content/`.
+
+### Kasten „Letzte Prüfung“
+- Neuer Bereich oben in der Admin-Ansicht.
+- Liest `check_runs`, `claude_runs`, `norms` und `cards` (mit `auto_fix_note`).
+- Ist der letzte Abgleich älter als 36 Stunden oder die letzte Claude-Sitzung älter als 36 Stunden, wird
+  das rot hervorgehoben. So fällt auch ein Totalausfall auf.
+
+## Entscheidungen von Claude (vom Auftraggeber nicht einzeln entschieden)
+- **GII-Fußnoten:** Sie bleiben außerhalb des Hashs, wie bisher. Fußnoten bei gesetze-im-internet.de sind
+  meist Hinweise auf BVerfG-Entscheidungen oder Änderungsnachweise. Wer sie in den Hash nimmt, ändert alle
+  GII-Hashes und löst einen Großalarm aus. Restrisiko: Eine reine Fußnotenänderung bleibt unsichtbar.
+- **Uhrzeiten:** 02:00 Uhr für den Abgleich, 05:17 Uhr für die Claude-Sitzung. Der Abschnitt dazwischen
+  bleibt für Etappen und Wiederholungen. Die Claude-Sitzung liegt außerhalb der Stoßzeit für geplante
+  Aufträge.
+- **Grenze für die rote Markierung:** 36 Stunden. Ungeprüft gilt ab mehr als 3 Tagen als auffällig.
+- **Altlasten aus Teil 2:** Die Claude-Sitzung arbeitet sie bei ihrem ersten Lauf nicht von sich aus ab.
+  Dazu gehören die zurückgestellten Formulierungen, § 32 LuftVG und § 41/§ 42 StVO. Der erste nächtliche
+  Abgleich prüft § 242 StGB ohnehin mit.
+
+## Dem Builder überlassen
+- Genaue Aufteilung der Edge-Function-Aufrufe (je Gesetz oder je Quelle) und Wiederholungsstrategie
+  innerhalb des Zeitlimits.
+- Wie der Parser-Code zwischen Node und Deno geteilt wird.
+- Genauer Aufbau des Runbooks und der Hilfsskripte für die Claude-Sitzung.
+- Gestaltung des Kastens im Stil der bestehenden Admin-Ansicht.
