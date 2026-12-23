@@ -14,6 +14,7 @@ declare
   c2  uuid := '00000000-0000-0000-0000-0000000000e2'; -- hidden_law_change
   c3  uuid := '00000000-0000-0000-0000-0000000000e3'; -- active, wird gemeldet
   nrm uuid := '00000000-0000-0000-0000-0000000000f1';
+  crun uuid := '00000000-0000-0000-0000-0000000000b1';
   n int;
   v text;
   ts timestamptz;
@@ -32,9 +33,13 @@ begin
     (c1,law,'wissen','f','b','e','n','active','2000-01-01'),
     (c2,law,'wissen','f','b','e','n','hidden_law_change','2000-01-01'),
     (c3,law,'fall','f','b','e','n','active','2000-01-01');
-  insert into public.norms(id,law_id,ref,source_url,text,text_hash) values
-    (nrm,law,'§ 1 ZZTEST','https://example.invalid/zz','Normtext','hash');
+  insert into public.norms(id,law_id,ref,source,source_url,text,text_hash) values
+    (nrm,law,'§ 1 ZZTEST','gii:zztest','https://example.invalid/zz','Normtext','hash');
   insert into public.card_norms(card_id,norm_id) values (c1,nrm);
+  -- 0007: Normabgleich
+  insert into public.check_runs(id) values (crun);
+  insert into public.norm_check_results(run_id,norm_id,status) values (crun,nrm,'ok');
+  insert into public.claude_runs(summary) values ('zz test');
   insert into public.invites(label) values ('x');
   insert into public.password_resets(user_id) values (ua);
 
@@ -74,13 +79,38 @@ begin
   select count(*) into n from public.card_norms;
   if n <> 0 then raise exception 'FAIL: learner reads card_norms'; end if;
   begin
-    insert into public.norms(law_id,ref,source_url,text,text_hash) values (law,'§ 2 ZZTEST','u','t','h');
+    insert into public.norms(law_id,ref,source,source_url,text,text_hash) values (law,'§ 2 ZZTEST','gii:zztest','u','t','h');
     raise exception 'FAIL: learner could insert norm';
   exception when insufficient_privilege then null; end;
   begin
     insert into public.card_norms(card_id,norm_id) values (c3,nrm);
     raise exception 'FAIL: learner could insert card_norms';
   exception when insufficient_privilege then null; end;
+
+  -- 0007: check_runs / norm_check_results / claude_runs nur Admin; Funktionen nur service_role
+  foreach t in array array['check_runs','norm_check_results','claude_runs'] loop
+    execute format('select count(*) from public.%I', t) into n;
+    if n <> 0 then raise exception 'FAIL: learner reads %', t; end if;
+  end loop;
+  begin
+    insert into public.check_runs default values;
+    raise exception 'FAIL: learner could insert check_runs';
+  exception when insufficient_privilege then null; end;
+  begin
+    insert into public.claude_runs(summary) values ('x');
+    raise exception 'FAIL: learner could insert claude_runs';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.start_norm_check();
+    raise exception 'FAIL: learner can execute start_norm_check';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.take_over_norm(nrm, array[]::uuid[]);
+    raise exception 'FAIL: learner can execute take_over_norm';
+  exception when insufficient_privilege then null; end;
+  -- Learner sieht auto_fix_note nur an aktiven Karten (Spalte vorhanden, Karte c1 ohne Vermerk)
+  select auto_fix_note into v from public.cards where id=c1;
+  if v is not null then raise exception 'FAIL: auto_fix_note set on active card'; end if;
 
   -- sync_reviews: doppelte client_id
   perform public.sync_reviews(jsonb_build_array(jsonb_build_object(
@@ -178,6 +208,16 @@ begin
   if n <> 1 then raise exception 'FAIL: admin sees % norms, expected 1', n; end if;
   select count(*) into n from public.card_norms where norm_id=nrm;
   if n <> 1 then raise exception 'FAIL: admin sees % card_norms, expected 1', n; end if;
+  select count(*) into n from public.check_runs where id=crun;
+  if n <> 1 then raise exception 'FAIL: admin sees % check_runs, expected 1', n; end if;
+  select count(*) into n from public.norm_check_results where run_id=crun;
+  if n <> 1 then raise exception 'FAIL: admin sees % norm_check_results, expected 1', n; end if;
+  select count(*) into n from public.claude_runs where summary='zz test';
+  if n <> 1 then raise exception 'FAIL: admin sees % claude_runs, expected 1', n; end if;
+  begin
+    perform public.finalize_norm_check(crun);
+    raise exception 'FAIL: admin (authenticated) can execute finalize_norm_check';
+  exception when insufficient_privilege then null; end;
   select count(*) into n from public.progress where user_id<>adm;
   if n <> 0 then raise exception 'FAIL: admin reads progress of others'; end if;
   select count(*) into n from public.review_log where user_id<>adm;
@@ -215,7 +255,7 @@ begin
 
   -- anon liest nichts
   set local role anon;
-  foreach t in array array['profiles','categories','laws','cards','progress','review_log','reports','invites','password_resets','norms','card_norms'] loop
+  foreach t in array array['profiles','categories','laws','cards','progress','review_log','reports','invites','password_resets','norms','card_norms','check_runs','norm_check_results','claude_runs'] loop
     begin
       execute format('select count(*) from public.%I', t) into n;
       if n <> 0 then raise exception 'FAIL: anon reads %', t; end if;
@@ -229,7 +269,32 @@ begin
     perform public.sync_reviews('[]'::jsonb);
     raise exception 'FAIL: anon can execute sync_reviews';
   exception when insufficient_privilege then null; end;
+  begin
+    perform public.start_norm_check();
+    raise exception 'FAIL: anon can execute start_norm_check';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.record_claude_run(0,0,0,0,0,'x');
+    raise exception 'FAIL: anon can execute record_claude_run';
+  exception when insufficient_privilege then null; end;
   reset role;
+
+  -- 0007: anon hat auf den neuen Tabellen und Funktionen keinerlei Rechte
+  foreach t in array array['check_runs','norm_check_results','claude_runs'] loop
+    if has_table_privilege('anon', 'public.' || t, 'select,insert,update,delete,truncate,references,trigger') then
+      raise exception 'FAIL: anon has privileges on %', t;
+    end if;
+  end loop;
+  foreach t in array array['start_norm_check()','finalize_norm_check(uuid)','apply_manual_check(uuid,text,text)',
+                           'take_over_norm(uuid,uuid[])','record_claude_run(int,int,int,int,int,text)'] loop
+    if has_function_privilege('anon', 'public.' || t, 'execute')
+       or has_function_privilege('authenticated', 'public.' || t, 'execute') then
+      raise exception 'FAIL: anon/authenticated can execute %', t;
+    end if;
+    if not has_function_privilege('service_role', 'public.' || t, 'execute') then
+      raise exception 'FAIL: service_role cannot execute %', t;
+    end if;
+  end loop;
 
   raise exception 'RLS OK (rolled back)';
 end $$;
