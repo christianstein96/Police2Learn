@@ -16,6 +16,7 @@ declare
   n1 uuid; n2 uuid; n4 uuid; n5 uuid; n6 uuid; n7a uuid; n7b uuid; n8 uuid; n9 uuid;
   c1 uuid; c2 uuid; c4 uuid; c5 uuid; c6 uuid; c7 uuid; c8a uuid; c8b uuid; c9 uuid; fc uuid;
   n10 uuid; n11 uuid; n12 uuid; c10 uuid; c11a uuid; c11b uuid;
+  n13 uuid; n14 uuid; n15 uuid; n16 uuid; n17 uuid; c13 uuid; c14 uuid; c15 uuid; c16 uuid; c17 uuid;
   i int; n int; v text; b boolean; nid uuid;
   cr public.check_runs;
   nr public.norms;
@@ -335,6 +336,117 @@ begin
   if n <> 0 then raise exception 'FAIL d: % unchanged cards hidden', n; end if;
   -- die vorige Notbremse-Norm ist wieder ok
   if (select check_status from public.norms where ref = '§ 503 ZZTEST') <> 'ok' then raise exception 'FAIL d: § 503 not ok'; end if;
+
+  -- =========================================================================
+  -- Fix-Runde 1 (0007a)
+  -- =========================================================================
+
+  -- -------------------------------------------------------------------------
+  -- I1: Quelle kehrt bei offener Änderung zum alten Text zurück → zweite Änderung, pending_* = text/text_hash
+  -- -------------------------------------------------------------------------
+  n13 := pg_temp.mk(law, '§ 13 ZZTEST', 'active'); c13 := pg_temp.card_of(n13);
+  run := public.start_norm_check();
+  perform pg_temp.fill(run);
+  perform pg_temp.res(run, n13, 'changed', 'h13b');
+  perform public.finalize_norm_check(run);
+  run := public.start_norm_check();
+  perform pg_temp.fill(run);
+  perform pg_temp.res(run, n13, 'ok');
+  perform public.finalize_norm_check(run);
+  select * into nr from public.norms where id = n13;
+  if nr.check_status <> 'changed' then raise exception 'FAIL I1: revert gave check_status %', nr.check_status; end if;
+  if nr.pending_hash is distinct from nr.text_hash or nr.pending_text is distinct from nr.text then
+    raise exception 'FAIL I1: pending % not reset to text_hash %', nr.pending_hash, nr.text_hash; end if;
+  if pg_temp.card_status(c13) <> 'hidden_law_change' then raise exception 'FAIL I1: card %', pg_temp.card_status(c13); end if;
+  select * into cr from public.check_runs where id = run;
+  if cr.changed <> 1 or cr.ok <> 30 then raise exception 'FAIL I1: counters ok=% changed=%', cr.ok, cr.changed; end if;
+  -- Übernahme ändert den Text nicht und gibt die Karte frei
+  perform public.take_over_norm(n13, array[c13]);
+  select * into nr from public.norms where id = n13;
+  if nr.text_hash <> 'hash § 13 ZZTEST' or nr.pending_hash is not null then raise exception 'FAIL I1: take over changed text'; end if;
+  if pg_temp.card_status(c13) <> 'active' then raise exception 'FAIL I1: card not active after take over'; end if;
+  -- dasselbe über apply_manual_check
+  n14 := pg_temp.mk(law, '§ 14 ZZTEST', 'hidden_law_change'); c14 := pg_temp.card_of(n14);
+  update public.norms set pending_text = 'Text h14b', pending_hash = 'h14b', check_status = 'changed' where id = n14;
+  v := public.apply_manual_check(n14, 'hash § 14 ZZTEST', 'Text § 14 ZZTEST');
+  if v <> 'changed' then raise exception 'FAIL I1: apply_manual_check revert returned %', v; end if;
+  select * into nr from public.norms where id = n14;
+  if nr.check_status <> 'changed' or nr.pending_hash is distinct from 'hash § 14 ZZTEST' or nr.pending_text is distinct from 'Text § 14 ZZTEST' then
+    raise exception 'FAIL I1: apply_manual_check status=% pending=%', nr.check_status, nr.pending_hash; end if;
+  if pg_temp.card_status(c14) <> 'hidden_law_change' then raise exception 'FAIL I1: apply_manual_check card %', pg_temp.card_status(c14); end if;
+
+  -- -------------------------------------------------------------------------
+  -- I2: Fall 7 fortgesetzt – nach take_over_norm(A) wird B ok → Karte aktiv
+  -- -------------------------------------------------------------------------
+  if pg_temp.card_status(c7) <> 'hidden_law_change' then raise exception 'FAIL I2: precondition card %', pg_temp.card_status(c7); end if;
+  run := public.start_norm_check();
+  perform pg_temp.fill(run);
+  perform pg_temp.res(run, n7b, 'ok');
+  perform public.finalize_norm_check(run);
+  if (select stale from public.norms where id = n7b) then raise exception 'FAIL I2: B still stale'; end if;
+  if pg_temp.card_status(c7) <> 'active' then raise exception 'FAIL I2: card not released (%)', pg_temp.card_status(c7); end if;
+  if (select auto_fix_note from public.cards where id = c7) is not null then raise exception 'FAIL I2: note left'; end if;
+  -- Karten mit eigenem Vermerk der Claude-Sitzung bleiben ausgeblendet
+  update public.cards set status = 'hidden_law_change', auto_fix_note = 'konnte nicht automatisch korrigiert werden' where id = c7;
+  run := public.start_norm_check();
+  perform pg_temp.fill(run);
+  perform pg_temp.res(run, n7b, 'ok');
+  perform pg_temp.res(run, n7a, 'ok');
+  perform public.finalize_norm_check(run);
+  if pg_temp.card_status(c7) <> 'hidden_law_change' then raise exception 'FAIL I2: card with Claude note released'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- M1: 7-Tage-Regel gilt auch im Notbremse-Lauf (für Normen, die nicht durch die Notbremse ungeprüft sind)
+  -- -------------------------------------------------------------------------
+  for i in 1..12 loop
+    perform pg_temp.mk(law, format('§ 6%s ZZTEST', lpad(i::text, 2, '0')), 'active');
+  end loop;
+  n15 := pg_temp.mk(law, '§ 15 ZZTEST', 'active'); c15 := pg_temp.card_of(n15);
+  update public.norms set unchecked_since = now() - interval '8 days', check_status = 'unchecked' where id = n15;
+  run := public.start_norm_check();
+  for i in 1..12 loop
+    select id into nid from public.norms where ref = format('§ 6%s ZZTEST', lpad(i::text, 2, '0'));
+    perform pg_temp.res(run, nid, case when i <= 11 then 'changed' else 'ok' end, case when i <= 11 then 'h6-' || i end);
+  end loop;
+  perform pg_temp.res(run, n15, 'unchecked', null, 'Quelle nicht lesbar');
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if not cr.failed then raise exception 'FAIL M1: brake did not fire'; end if;
+  select count(*) into n from public.norms x join public.card_norms cn on cn.norm_id = x.id join public.cards c on c.id = cn.card_id
+   where x.ref like '§ 6__ ZZTEST' and c.status <> 'active';
+  if n <> 0 then raise exception 'FAIL M1: % brake cards hidden', n; end if;
+  if not (select stale from public.norms where id = n15) then raise exception 'FAIL M1: 8-day norm not stale'; end if;
+  if pg_temp.card_status(c15) <> 'hidden_law_change' then raise exception 'FAIL M1: 8-day card %', pg_temp.card_status(c15); end if;
+  if (select auto_fix_note from public.cards where id = c15) is distinct from note then raise exception 'FAIL M1: note missing'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- M4a: apply_manual_check mit gleichem Hash auf einer stale-Norm gibt die Karten frei
+  -- -------------------------------------------------------------------------
+  n16 := pg_temp.mk(law, '§ 16 ZZTEST', 'hidden_law_change'); c16 := pg_temp.card_of(n16);
+  update public.norms set stale = true, check_status = 'unchecked', unchecked_since = now() - interval '9 days' where id = n16;
+  update public.cards set auto_fix_note = note where id = c16;
+  v := public.apply_manual_check(n16, 'hash § 16 ZZTEST', 'Text § 16 ZZTEST');
+  if v <> 'ok' then raise exception 'FAIL M4a: returned %', v; end if;
+  select * into nr from public.norms where id = n16;
+  if nr.stale or nr.unchecked_since is not null then raise exception 'FAIL M4a: stale=% since=%', nr.stale, nr.unchecked_since; end if;
+  if pg_temp.card_status(c16) <> 'active' then raise exception 'FAIL M4a: card %', pg_temp.card_status(c16); end if;
+  if (select auto_fix_note from public.cards where id = c16) is not null then raise exception 'FAIL M4a: note left'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- M4b: changed auf einer stale-Norm – stale weg, pending gesetzt, 7-Tage-Vermerk entfernt, Karte bleibt aus
+  -- -------------------------------------------------------------------------
+  n17 := pg_temp.mk(law, '§ 17 ZZTEST', 'hidden_law_change'); c17 := pg_temp.card_of(n17);
+  update public.norms set stale = true, check_status = 'unchecked', unchecked_since = now() - interval '9 days' where id = n17;
+  update public.cards set auto_fix_note = note where id = c17;
+  run := public.start_norm_check();
+  perform pg_temp.fill(run);
+  perform pg_temp.res(run, n17, 'changed', 'h17b');
+  perform public.finalize_norm_check(run);
+  select * into nr from public.norms where id = n17;
+  if nr.stale or nr.unchecked_since is not null or nr.check_status <> 'changed' or nr.pending_hash is distinct from 'h17b' then
+    raise exception 'FAIL M4b: stale=% since=% status=% pending=%', nr.stale, nr.unchecked_since, nr.check_status, nr.pending_hash; end if;
+  if pg_temp.card_status(c17) <> 'hidden_law_change' then raise exception 'FAIL M4b: card %', pg_temp.card_status(c17); end if;
+  if (select auto_fix_note from public.cards where id = c17) is not null then raise exception 'FAIL M4b: 7-day note not removed'; end if;
 
   -- -------------------------------------------------------------------------
   -- Abschluss: ein Lauf lässt sich nicht zweimal abschließen

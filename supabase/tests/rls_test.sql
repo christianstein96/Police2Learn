@@ -108,7 +108,7 @@ begin
     perform public.take_over_norm(nrm, array[]::uuid[]);
     raise exception 'FAIL: learner can execute take_over_norm';
   exception when insufficient_privilege then null; end;
-  -- Learner sieht auto_fix_note nur an aktiven Karten (Spalte vorhanden, Karte c1 ohne Vermerk)
+  -- 0007: Spalte cards.auto_fix_note ist für Learner lesbar; die aktive Karte c1 hat keinen Vermerk
   select auto_fix_note into v from public.cards where id=c1;
   if v is not null then raise exception 'FAIL: auto_fix_note set on active card'; end if;
 
@@ -293,6 +293,16 @@ begin
     end if;
     if not has_function_privilege('service_role', 'public.' || t, 'execute') then
       raise exception 'FAIL: service_role cannot execute %', t;
+    end if;
+  end loop;
+
+  -- 0007a: interne Hilfsfunktionen kann außer dem Owner niemand ausführen
+  foreach t in array array['norm_release_cards(uuid)','norm_mark_ok(uuid)','norm_mark_changed(uuid,text,text,text)',
+                           'norm_mark_unchecked(uuid,text,boolean)'] loop
+    if has_function_privilege('anon', 'public.' || t, 'execute')
+       or has_function_privilege('authenticated', 'public.' || t, 'execute')
+       or has_function_privilege('service_role', 'public.' || t, 'execute') then
+      raise exception 'FAIL: internal helper % executable by anon/authenticated/service_role', t;
     end if;
   end loop;
 
