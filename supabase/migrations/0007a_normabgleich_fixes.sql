@@ -9,7 +9,8 @@
 -- M1: Die 7-Tage-Regel gilt auch im Notbremse-Lauf, nur nicht für Normen, die die Notbremse ungeprüft macht.
 -- M2: Interne Hilfsfunktionen auch für service_role nicht ausführbar (nur Owner).
 
-drop function public.norm_release_stale_cards(uuid);
+-- norm_release_stale_cards(uuid) aus 0007 bleibt bestehen, wird aber nicht mehr aufgerufen
+-- (kein DROP, damit die Migration ohne Rückfrage eingespielt werden kann).
 
 create function public.norm_release_cards(p_norm uuid) returns void
 language plpgsql set search_path = ''
