@@ -380,3 +380,55 @@ Dieser Task ist bewusst klein: Er deckt die Review-Focus-Punkte 2–4 ab, die Ta
   - nach 05:17 gibt es eine `claude_runs`-Zeile.
   - Bis dahin bleibt der Task offen; der Controller plant dafür eine Erinnerung (`send_later`).
 - [ ] **Step 5:** `docs/superpowers/notes/2026-12-22-hinweise-fuer-teil3.md`: erledigte Punkte als erledigt markieren. Commit „Teil 3 Abschluss“, push.
+
+---
+
+## Nachtrag 2026-12-26: Bundesprüfung durch die Claude-Sitzung
+
+Grundlage ist der gleichnamige Nachtrag im Spec. Er ändert die folgenden Tasks; alles andere bleibt.
+
+**Task 4 (geändert):** Die Gates gelten nur für `bayern:*`, `eu:02019R0947` und `kba`. Dass `gii:*` aus
+der Edge Function nicht erreichbar ist, ist bekannt und kein Stopp mehr. Der Probelauf (Step 4) läuft über
+alle Quellen außer `gii:*`, erwartet 0 `changed`. Die Edge Function selbst bleibt fähig, `gii:*` abzurufen.
+
+### Task 4a: Migration 0007b – Prüfbereiche `nacht` und `bund`
+
+**Files:** Create `supabase/migrations/0007b_pruefbereiche.sql`; Modify `supabase/tests/normabgleich_test.sql`, `supabase/tests/rls_test.sql`.
+
+**Interfaces:**
+- `check_runs.scope text not null default 'nacht'`, check `scope in ('nacht','bund')`.
+- `start_norm_check()` bleibt (Bereich `nacht`). Neu: `start_federal_check() → uuid` (Bereich `bund`), security definer, `set search_path = ''`, execute nur `service_role`.
+- `finalize_norm_check(p_run)` bewertet nur Normen des Laufbereichs: `bund` ⇔ `source like 'gii:%'`.
+- Im Bereich `nacht` zusätzlich: Bundesnormen mit Karte, bei denen `coalesce(unchecked_since, checked_at)` älter als 7 Tage ist (oder beides null und die Norm älter als 7 Tage), bekommen die 7-Tage-Ausblendung wie bisher. Sonst bleiben sie unberührt (kein Statuswechsel, keine Zähler).
+- Kein `DROP` in der Migration (eine Rückfrage des Servers ist nicht beantwortbar). Neue Funktionen per `create`, geänderte per `create or replace`.
+
+- [ ] Step 1: Tests zuerst, live rot sehen. Fälle: (a) Nachtlauf lässt `gii:*`-Normen unberührt und zählt sie nicht; (b) Bundeslauf bewertet nur `gii:*`; (c) Notbremse und 10 %-Regel im Bundeslauf auf dessen Normen bezogen; (d) Bundesnorm, 8 Tage ohne Prüfung, Nachtlauf → Karten ausgeblendet mit „Quelle seit 7 Tagen nicht prüfbar“; (e) dieselbe nach 2 Tagen → unberührt; (f) danach Bundeslauf `ok` → Karten wieder aktiv; (g) `start_federal_check` nur für `service_role` ausführbar.
+- [ ] Step 2: Migration anwenden, beide Tests live grün (`NORMABGLEICH OK (rolled back)`, `RLS OK (rolled back)`), 416 Karten aktiv, neue Tabellen leer.
+- [ ] Step 3: Commit „Prüfbereiche nacht und bund“, push.
+
+### Task 4b: Ersatzquelle rechtsinformationen.bund.de
+
+**Files:** Create `supabase/functions/_shared/norms/neuris.mjs`, `tools/content/neuris.test.mjs` (mit kleinen Fixtures, keine echten Normtexte im Repo außer minimalen Ausschnitten, wie bei den bestehenden Parser-Tests).
+
+**Interfaces:**
+- `NEURIS_LAWS`: Zuordnung `gii:<code>` → NeuRIS-Werk-ELI für `gii:stvo_2013`, `gii:bkatv_2013`, `gii:aufenthg_2004`, `gii:freiz_gg_eu_2004`, `gii:luftvo_2015` (genaue Codes aus `select distinct source from norms`).
+- `fetchNormFromNeuris({source, ref}, opts) → Promise<{text, url}>`: ermittelt die heute gültige Fassung, findet die Norm (bei §-Normen über `eId`, BKatV-Anhänge per fester Zuordnung) und baut den Text so, dass `normalizeNormText` denselben Text ergibt wie der GII-Parser. Fehler: `NormMissingError`/`SourceUnreadableError` wie in `sources.mjs`.
+- Ausgangspunkt: das Probe-Skript aus der Machbarkeitsprüfung (`/tmp/claude-0/s/188563492058/scratchpad/neuris/`, Bericht `neuris-feasibility.md` im Workspace).
+
+- [ ] Step 1: Tests rot, dann umsetzen, grün. Live-Probe: für alle 64 Normen der fünf Gesetze Hash gleich `text_hash` (Ergebnis im Bericht, ohne Texte).
+- [ ] Step 2: Commit „Ersatzquelle rechtsinformationen.bund.de für fünf Bundesgesetze“, push.
+
+**Task 5 (geändert):** `run_norm_check()` schickt nur Quellen `not like 'gii:%'`. Erwartung beim Handlauf: `ok + changed + unchecked` = Anzahl der Nicht-Bundesnormen mit Karte. Vorher `pg_cron` und `pg_net` installieren (beide sind laut Machbarkeitsprüfung nicht installiert).
+
+**Task 6 (geändert):** Der Kasten zeigt je Bereich den letzten Lauf: „Letzter Abgleich (nachts)“ und „Letzte Bundesprüfung“. Alarm mit `role="alert"`, wenn einer der beiden fehlt oder älter als 36 h ist: „Abgleich seit über 36 Stunden nicht gelaufen“ bzw. „Bundesprüfung seit über 36 Stunden nicht gelaufen“.
+
+**Task 7 (geändert):**
+- Neues Skript `tools/daily/federal-check.mjs`: holt alle `gii:*`-Normen mit Karte bei gesetze-im-internet.de (mehrere Versuche über bis zu 20 Minuten je Quelle), bei Fehlschlag für die fünf Gesetze über `fetchNormFromNeuris`. Einordnung je Quelle mit `classifySourceBatch`. Es erzeugt SQL-Dateien:
+  - Phase 1: Ergebnisse ohne Texte (`ref`, Hash oder Fehlerklasse). Die Datenbank vergleicht mit `text_hash` und liefert die abweichenden Normen.
+  - Phase 2: nur für diese Normen eine Datei mit `new_text`/`new_hash`. Dann `finalize_norm_check(run)`.
+  - Die Stelle, die gespeicherte Hashes braucht, bekommt sie aus der Datenbank (Abfrage-Ergebnis in eine Datei per Skript, nicht abgetippt) oder vergleicht in SQL.
+- Runbook: neuer erster Schritt „Bundesprüfung“: `start_federal_check()`, Skript Phase 1 und 2, `finalize_norm_check`. Danach weiter mit der Arbeitsliste wie bisher.
+- `buildLoadBlock` in `tools/content/cards.mjs` setzt für neue Normen `source` (Spalte ist `not null`).
+- Die 7-Tage-Regel und die Notbremse gelten über `finalize_norm_check` automatisch.
+
+**Task 9 (geändert):** Nach der ersten echten Nacht und der ersten echten Claude-Sitzung: je eine Zeile pro Bereich in `check_runs`, `changed=0`, alle Karten aktiv.

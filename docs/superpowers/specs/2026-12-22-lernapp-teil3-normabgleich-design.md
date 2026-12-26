@@ -215,3 +215,43 @@ gefragt wurde. Das wurde ihm zugesagt.
 - Wie der Parser-Code zwischen Node und Deno geteilt wird.
 - Genauer Aufbau des Runbooks und der Hilfsskripte für die Claude-Sitzung.
 - Gestaltung des Kastens im Stil der bestehenden Admin-Ansicht.
+
+## Nachtrag 2026-12-26: Bundesgesetze prüft die Claude-Sitzung
+
+**Anlass:** gesetze-im-internet.de antwortet der Supabase Edge Function seit über 48 Stunden nicht. Die
+Erreichbarkeit wurde am 25.12. und am 26.12. mit je drei Versuchen geprüft. Aus einer Claude-Sitzung ist
+die Seite dagegen zeitweise erreichbar: am 26.12. kamen 167 von 183 Normen in einem Durchlauf an, alle
+unverändert. rechtsinformationen.bund.de (amtlich, BMJ, Testbetrieb) führt nur 5 der 13 Bundesgesetze,
+diese aber zeichengleich: StVO, BKatV, AufenthG, FreizügG/EU und LuftVO. Der Auftraggeber hat
+entschieden: „Ja Claude prüft Bund“.
+
+**Aufteilung:**
+- Der nächtliche Abgleich in Supabase prüft nur noch die Quellen außerhalb von gesetze-im-internet.de:
+  gesetze-bayern.de, EUR-Lex/Cellar und KBA.
+- Die Normen mit `source` `gii:*` prüft die tägliche Claude-Sitzung jeden Tag als ersten Schritt
+  („Bundesprüfung“), direkt bei gesetze-im-internet.de, mit mehreren Versuchen.
+- **Ersatzquelle:** Bleibt ein Abruf dort nach den Wiederholungen erfolglos, holt die Sitzung den Text für
+  die fünf oben genannten Gesetze ersatzweise bei rechtsinformationen.bund.de. Die Ersatzquelle muss
+  denselben normalisierten Text liefern; der Hash bleibt unverändert. Die Kennung `source` der Norm bleibt
+  `gii:<code>`. Für die anderen acht Gesetze gibt es keine Ersatzquelle; die Norm bleibt an diesem Tag
+  `unchecked`.
+
+**Es gelten dieselben Regeln wie nachts** (Einordnung, fehlende Norm, Notbremse, offene Änderung,
+3-/7-Tage-Regel). Deshalb läuft die Bundesprüfung über dieselbe Maschine: ein eigener Lauf in
+`check_runs` mit Bereich `bund`. Die Sitzung schreibt die Ergebnisse in `norm_check_results` und schließt
+den Lauf mit `finalize_norm_check` ab. Der nächtliche Lauf hat den Bereich `nacht`. Jeder Lauf bewertet
+nur die Normen seines Bereichs.
+
+**Entscheidungen von Claude zum Nachtrag:**
+- **Sicherheitsnetz, falls die Claude-Sitzung ausfällt:** Der nächtliche Lauf wendet die 7-Tage-Regel
+  auch auf Bundesnormen an. Liegt bei einer Bundesnorm `unchecked_since` (bzw., wenn nicht gesetzt,
+  `checked_at`) mehr als 7 Tage zurück, werden ihre aktiven Karten mit dem Vermerk
+  „Quelle seit 7 Tagen nicht prüfbar“ ausgeblendet. Läuft die Sitzung gar nicht mehr, verschwinden die
+  Bundeskarten so spätestens nach einer Woche, statt ungeprüft sichtbar zu bleiben.
+- **Normtexte nur bei Änderung übertragen:** Die Sitzung überträgt neue Normtexte nur für Normen, deren
+  Hash vom gespeicherten abweicht. SQL kommt weiter nur aus Dateien.
+- **Kasten „Letzte Prüfung“:** zeigt den letzten Lauf je Bereich (nachts, Bund). Rot, wenn einer der
+  beiden oder die letzte Claude-Sitzung älter als 36 Stunden ist.
+- **Edge Function:** Sie bleibt unverändert fähig, `gii:*` abzurufen. Der Zeitplan schickt diese Quellen
+  nur nicht mehr an sie. Wird gesetze-im-internet.de für Supabase wieder erreichbar, genügt eine Änderung
+  im Zeitplan.
