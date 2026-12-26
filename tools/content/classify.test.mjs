@@ -47,8 +47,28 @@ describe('classifySourceBatch', () => {
     expect(out.slice(0, 2)).toEqual([changed('§ 1'), changed('§ 2')])
   })
 
-  it('eine einzelne fehlende Norm bleibt changed', () => {
-    expect(classifySourceBatch([missing('§ 1')])).toEqual([changed('§ 1')])
+  it('eine einzelne fehlende Norm ohne Treffer ist ungeprüft', () => {
+    expect(classifySourceBatch([missing('§ 1')])).toEqual([unchecked('§ 1')])
+  })
+
+  it('Zeitüberschreitungen zählen nicht mit: keine Norm gefunden, also ungeprüft statt changed', () => {
+    const timeout = (ref) => ({ ref, storedHash: 'aaa', error: new Error('Zeitlimit') })
+    const unreadable = (ref) => ({ ref, storedHash: 'aaa', error: new SourceUnreadableError('HTTP 503') })
+    const out = classifySourceBatch([missing('§ 1'), missing('§ 2'), timeout('§ 3'), timeout('§ 4'), unreadable('§ 5')])
+    expect(out.map((r) => r.status)).toEqual(['unchecked', 'unchecked', 'unchecked', 'unchecked', 'unchecked'])
+    expect(out.slice(0, 2)).toEqual([unchecked('§ 1'), unchecked('§ 2')])
+  })
+
+  it('Nenner sind nur gelesene Normen: 2 fehlen, 1 gefunden, 3 Zeitüberschreitungen → ungeprüft', () => {
+    const timeout = (ref) => ({ ref, storedHash: 'aaa', error: new Error('Zeitlimit') })
+    const out = classifySourceBatch([missing('§ 1'), missing('§ 2'), found('§ 3'), timeout('§ 4'), timeout('§ 5'), timeout('§ 6')])
+    expect(out.slice(0, 2)).toEqual([unchecked('§ 1'), unchecked('§ 2')])
+  })
+
+  it('1 fehlt, 1 gefunden, 2 Zeitüberschreitungen: changed (keine Mehrzahl der gelesenen)', () => {
+    const timeout = (ref) => ({ ref, storedHash: 'aaa', error: new Error('Zeitlimit') })
+    const out = classifySourceBatch([missing('§ 1'), found('§ 2'), timeout('§ 3'), timeout('§ 4')])
+    expect(out[0]).toEqual(changed('§ 1'))
   })
 
   it('lässt andere Ergebnisse auch bei fehlender Mehrzahl unverändert', () => {

@@ -12,16 +12,20 @@ export function classifyNormFetch({ storedHash, result, error }) {
 }
 
 /**
- * Ordnet alle Normen einer Quelle gemeinsam ein. Fehlt mehr als die Hälfte, spricht das für einen geänderten
- * Seitenaufbau und nicht für Aufhebungen: diese Normen werden `unchecked`.
- * Die Edge Function übergibt immer alle Normen einer Quelle als einen Stapel; ein Stapel aus einer
- * einzigen fehlenden Norm ergibt deshalb `changed`.
+ * Ordnet alle Normen einer Quelle gemeinsam ein. Fehlt die Mehrzahl der Normen, deren Dokument tatsächlich
+ * gelesen wurde (gefunden + fehlend; Zeitüberschreitungen und unlesbare Abrufe zählen nicht mit), spricht das
+ * für einen geänderten Seitenaufbau und nicht für Aufhebungen: diese Normen werden `unchecked`.
+ * Wurde keine einzige Norm gefunden, gilt jede fehlende Norm als `unchecked` – auch in einem Stapel aus
+ * nur einer Norm: ohne einen Treffer ist nicht belegt, dass das Dokument normal gelesen wurde.
  * @param {Array<{ref: string, storedHash: string, result?: {text_hash: string}, error?: Error}>} items
  * @returns {Array<{ref: string, status: 'ok'|'changed'|'unchecked', error?: string}>}
  */
 export function classifySourceBatch(items) {
   const isMissing = (item) => item.error instanceof NormMissingError
-  const mostMissing = items.length > 1 && items.filter(isMissing).length * 2 > items.length
+  const isFound = (item) => !item.error && Boolean(item.result?.text_hash)
+  const missing = items.filter(isMissing).length
+  const found = items.filter(isFound).length
+  const mostMissing = missing > 0 && (found === 0 || missing * 2 > found + missing)
   return items.map((item) =>
     mostMissing && isMissing(item)
       ? { ref: item.ref, status: 'unchecked', error: 'Mehrzahl der Normen dieser Quelle fehlt' }

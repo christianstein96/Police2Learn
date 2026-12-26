@@ -133,7 +133,8 @@ function decodeEntities(s) {
 // Inline-Elemente werden ohne Leerzeichen entfernt, alle anderen Tags trennen Wörter.
 const INLINE_TAGS = new Set(['b', 'i', 'u', 'f', 'sup', 'sub', 'small', 'span', 'a', 'em', 'strong', 'noindex'])
 
-function markupToText(markup) {
+/** Markup als Text: Inline-Tags ohne, alle anderen Tags mit Leerzeichen; Entities aufgelöst, normalisiert. */
+export function markupToText(markup) {
   const text = markup
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' ')
@@ -142,7 +143,7 @@ function markupToText(markup) {
 }
 
 /** Liefert den Teilstring ab `start` (Position eines öffnenden `<tag`) bis zum passenden Schluss-Tag. */
-function balancedElement(markup, start, tag) {
+export function balancedElement(markup, start, tag) {
   const re = new RegExp(`<(/?)${tag}\\b[^>]*?(/?)>`, 'gi')
   re.lastIndex = start
   let depth = 0
