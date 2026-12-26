@@ -112,6 +112,10 @@ begin
     perform public.start_federal_check();
     raise exception 'FAIL: learner can execute start_federal_check';
   exception when insufficient_privilege then null; end;
+  begin
+    perform public.run_norm_check();
+    raise exception 'FAIL: learner can execute run_norm_check';
+  exception when insufficient_privilege then null; end;
   -- 0007: Spalte cards.auto_fix_note ist für Learner lesbar; die aktive Karte c1 hat keinen Vermerk
   select auto_fix_note into v from public.cards where id=c1;
   if v is not null then raise exception 'FAIL: auto_fix_note set on active card'; end if;
@@ -285,6 +289,10 @@ begin
     perform public.start_federal_check();
     raise exception 'FAIL: anon can execute start_federal_check';
   exception when insufficient_privilege then null; end;
+  begin
+    perform public.run_norm_check();
+    raise exception 'FAIL: anon can execute run_norm_check';
+  exception when insufficient_privilege then null; end;
   reset role;
 
   -- 0007: anon hat auf den neuen Tabellen und Funktionen keinerlei Rechte
@@ -293,7 +301,7 @@ begin
       raise exception 'FAIL: anon has privileges on %', t;
     end if;
   end loop;
-  foreach t in array array['start_norm_check()','start_federal_check()','finalize_norm_check(uuid)','apply_manual_check(uuid,text,text)',
+  foreach t in array array['start_norm_check()','start_federal_check()','run_norm_check()','finalize_norm_check(uuid)','apply_manual_check(uuid,text,text)',
                            'take_over_norm(uuid,uuid[])','record_claude_run(int,int,int,int,int,text)'] loop
     if has_function_privilege('anon', 'public.' || t, 'execute')
        or has_function_privilege('authenticated', 'public.' || t, 'execute') then
