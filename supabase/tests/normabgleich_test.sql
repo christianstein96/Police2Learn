@@ -1,4 +1,5 @@
--- Tests für 0007_normabgleich (finalize_norm_check, apply_manual_check, take_over_norm).
+-- Tests für 0007_normabgleich, 0007a und 0007b (finalize_norm_check, apply_manual_check, take_over_norm,
+-- start_federal_check).
 -- Ausführen per execute_sql als Ganzes. Alles läuft in einer Transaktion und wird zurückgerollt.
 -- Jede Abweichung bricht mit 'FAIL: …' ab. Erfolg = Ergebniszeile 'NORMABGLEICH OK (rolled back)'.
 --
@@ -6,6 +7,10 @@
 -- 'changed' in den Testläufen nicht die 10-%-Regel auslösen, meldet jeder normale Lauf zusätzlich
 -- 30 Füllnormen (§ 9xx ZZTEST) als 'ok'. Echte Normen haben in den Testläufen keine Ergebniszeile
 -- und werden 'unchecked' (kein Ergebnis), ohne dass Karten ausgeblendet werden.
+--
+-- 0007b: Die Testnormen des Gesetzes ZZTEST haben eine Quelle außerhalb von gesetze-im-internet.de
+-- (Bereich 'nacht'). Die Bundesnormen (Bereich 'bund', source 'gii:*') liegen im Gesetz ZZBUND mit
+-- eigenen 30 Füllnormen (§ 9xx ZZBUND).
 begin;
 
 do $$
@@ -17,6 +22,8 @@ declare
   c1 uuid; c2 uuid; c4 uuid; c5 uuid; c6 uuid; c7 uuid; c8a uuid; c8b uuid; c9 uuid; fc uuid;
   n10 uuid; n11 uuid; n12 uuid; c10 uuid; c11a uuid; c11b uuid;
   n13 uuid; n14 uuid; n15 uuid; n16 uuid; n17 uuid; c13 uuid; c14 uuid; c15 uuid; c16 uuid; c17 uuid;
+  lawb uuid; fb uuid; nb1 uuid; nb2 uuid; nb3 uuid; nb4 uuid; nb5 uuid; cb1 uuid; cb2 uuid; cb3 uuid; cb4 uuid; cb5 uuid;
+  n18 uuid; n19 uuid; c18 uuid; c19 uuid;
   i int; n int; v text; b boolean; nid uuid;
   cr public.check_runs;
   nr public.norms;
@@ -29,12 +36,12 @@ begin
     values (cat, 'ZZTEST', 'ZZ Testgesetz', 999) returning id into law;
 
   -- Normen mit je einer Karte. Hilfsfunktion als temporäre Funktion (fällt mit dem Rollback weg).
-  create function pg_temp.mk(p_law uuid, p_ref text, p_card_status text) returns uuid
+  create function pg_temp.mk(p_law uuid, p_ref text, p_card_status text, p_source text default 'bayern:ZZTEST') returns uuid
   language plpgsql as $f$
   declare v_norm uuid; v_card uuid;
   begin
     insert into public.norms(law_id, ref, source, source_url, text, text_hash)
-      values (p_law, p_ref, 'gii:zztest', 'https://example.invalid/zz', 'Text ' || p_ref, 'hash ' || p_ref)
+      values (p_law, p_ref, p_source, 'https://example.invalid/zz', 'Text ' || p_ref, 'hash ' || p_ref)
       returning id into v_norm;
     if p_card_status is not null then
       insert into public.cards(law_id, kind, front, back, norm_ref, status)
@@ -89,7 +96,8 @@ begin
   if cr.finished_at is null then raise exception 'FAIL 1: run not finished'; end if;
   if cr.failed then raise exception 'FAIL 1: run failed: %', cr.error; end if;
   if cr.changed <> 2 or cr.ok <> 30 then raise exception 'FAIL 1: counters ok=% changed=%', cr.ok, cr.changed; end if;
-  select count(*) into n from public.norms x where exists (select 1 from public.card_norms cn where cn.norm_id = x.id);
+  select count(*) into n from public.norms x
+   where exists (select 1 from public.card_norms cn where cn.norm_id = x.id) and x.source not like 'gii:%';
   if cr.ok + cr.changed + cr.unchecked <> n then
     raise exception 'FAIL 1: counters sum % <> linked norms %', cr.ok + cr.changed + cr.unchecked, n;
   end if;
@@ -290,7 +298,8 @@ begin
   select * into cr from public.check_runs where id = run;
   if cr.failed then raise exception 'FAIL c: run failed: %', cr.error; end if;
   if cr.changed <> 0 or cr.ok <> 30 then raise exception 'FAIL c: counters ok=% changed=%', cr.ok, cr.changed; end if;
-  select count(*) into n from public.norms x where exists (select 1 from public.card_norms cn where cn.norm_id = x.id);
+  select count(*) into n from public.norms x
+   where exists (select 1 from public.card_norms cn where cn.norm_id = x.id) and x.source not like 'gii:%';
   if cr.ok + cr.changed + cr.unchecked <> n then
     raise exception 'FAIL c: counters sum % <> linked norms %', cr.ok + cr.changed + cr.unchecked, n; end if;
   select * into nr from public.norms where id = n12;
@@ -447,6 +456,225 @@ begin
     raise exception 'FAIL M4b: stale=% since=% status=% pending=%', nr.stale, nr.unchecked_since, nr.check_status, nr.pending_hash; end if;
   if pg_temp.card_status(c17) <> 'hidden_law_change' then raise exception 'FAIL M4b: card %', pg_temp.card_status(c17); end if;
   if (select auto_fix_note from public.cards where id = c17) is not null then raise exception 'FAIL M4b: 7-day note not removed'; end if;
+
+  -- =========================================================================
+  -- 0007b: Prüfbereiche 'nacht' und 'bund'
+  -- =========================================================================
+  insert into public.laws(category_id, short_name, full_name, sort)
+    values (cat, 'ZZBUND', 'ZZ Bundestestgesetz', 999) returning id into lawb;
+  create function pg_temp.fill_bund(p_run uuid) returns void
+  language sql as $f$
+    insert into public.norm_check_results(run_id, norm_id, status)
+    select p_run, n.id, 'ok' from public.norms n join public.laws l on l.id = n.law_id
+     where l.short_name = 'ZZBUND' and n.ref like '§ 9__ ZZBUND'
+  $f$;
+  insert into public.cards(law_id, kind, front, back, norm_ref) values (lawb, 'wissen', 'f', 'b', 'fill') returning id into fb;
+  for i in 1..30 loop
+    nid := pg_temp.mk(lawb, format('§ %s ZZBUND', 900 + i), null, 'gii:zzbund');
+    insert into public.card_norms(card_id, norm_id) values (fb, nid);
+  end loop;
+
+  -- -------------------------------------------------------------------------
+  -- B-a: Nachtlauf lässt gii-Normen unberührt und zählt sie nicht (auch wenn Ergebniszeilen vorliegen)
+  -- -------------------------------------------------------------------------
+  nb1 := pg_temp.mk(lawb, '§ 1 ZZBUND', 'active', 'gii:zzbund'); cb1 := pg_temp.card_of(nb1);
+  run := public.start_norm_check();
+  if (select scope from public.check_runs where id = run) is distinct from 'nacht' then raise exception 'FAIL B-a: scope not nacht'; end if;
+  perform pg_temp.fill(run);
+  perform pg_temp.fill_bund(run);
+  perform pg_temp.res(run, nb1, 'changed', 'hb1');
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if cr.failed or cr.ok <> 30 or cr.changed <> 0 then
+    raise exception 'FAIL B-a: counters ok=% changed=% failed=%', cr.ok, cr.changed, cr.failed; end if;
+  select count(*) into n from public.norms x
+   where exists (select 1 from public.card_norms cn where cn.norm_id = x.id) and x.source not like 'gii:%';
+  if cr.ok + cr.changed + cr.unchecked <> n then
+    raise exception 'FAIL B-a: counters sum % <> linked non-federal norms %', cr.ok + cr.changed + cr.unchecked, n; end if;
+  select * into nr from public.norms where id = nb1;
+  if nr.check_status is not null or nr.checked_at is not null or nr.pending_hash is not null or nr.stale then
+    raise exception 'FAIL B-a: federal norm touched (status=% pending=%)', nr.check_status, nr.pending_hash; end if;
+  if pg_temp.card_status(cb1) <> 'active' then raise exception 'FAIL B-a: federal card %', pg_temp.card_status(cb1); end if;
+  if (select check_status from public.norms where ref = '§ 901 ZZBUND') is not null then raise exception 'FAIL B-a: federal filler touched'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- B-b: Bundeslauf bewertet nur gii-Normen
+  -- -------------------------------------------------------------------------
+  update public.norms set checked_at = '2000-01-01', check_status = 'unchecked', check_error = 'Marke' where id = n4;
+  run := public.start_federal_check();
+  if (select scope from public.check_runs where id = run) is distinct from 'bund' then raise exception 'FAIL B-b: scope not bund'; end if;
+  perform pg_temp.fill(run);
+  perform pg_temp.fill_bund(run);
+  perform pg_temp.res(run, nb1, 'changed', 'hb1');
+  perform pg_temp.res(run, n4, 'changed', 'h4x');
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if cr.failed or cr.ok <> 30 or cr.changed <> 1 then
+    raise exception 'FAIL B-b: counters ok=% changed=% failed=% (%)', cr.ok, cr.changed, cr.failed, cr.error; end if;
+  select count(*) into n from public.norms x
+   where exists (select 1 from public.card_norms cn where cn.norm_id = x.id) and x.source like 'gii:%';
+  if cr.ok + cr.changed + cr.unchecked <> n then
+    raise exception 'FAIL B-b: counters sum % <> linked federal norms %', cr.ok + cr.changed + cr.unchecked, n; end if;
+  select * into nr from public.norms where id = nb1;
+  if nr.check_status <> 'changed' or nr.pending_hash is distinct from 'hb1' then
+    raise exception 'FAIL B-b: federal norm status=% pending=%', nr.check_status, nr.pending_hash; end if;
+  if pg_temp.card_status(cb1) <> 'hidden_law_change' then raise exception 'FAIL B-b: federal card %', pg_temp.card_status(cb1); end if;
+  select * into nr from public.norms where id = n4;
+  if nr.checked_at <> '2000-01-01' or nr.check_error is distinct from 'Marke' or nr.pending_hash is not null then
+    raise exception 'FAIL B-b: non-federal norm touched (checked_at=% pending=%)', nr.checked_at, nr.pending_hash; end if;
+  if pg_temp.card_status(c4) <> 'active' then raise exception 'FAIL B-b: non-federal card %', pg_temp.card_status(c4); end if;
+  if (select check_status from public.norms where ref = '§ 901 ZZBUND') <> 'ok' then raise exception 'FAIL B-b: federal filler not ok'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- B-c: Notbremse/10-%-Regel im Bundeslauf auf dessen Normen bezogen
+  -- 3 von 20 Bundesnormen changed; 30 Nacht-Ergebniszeilen zählen nicht mit (sonst 3 von 50 → keine Bremse)
+  -- -------------------------------------------------------------------------
+  for i in 1..20 loop
+    perform pg_temp.mk(lawb, format('§ 5%s ZZBUND', lpad(i::text, 2, '0')), 'active', 'gii:zzbund');
+  end loop;
+  run := public.start_federal_check();
+  perform pg_temp.fill(run);
+  for i in 1..20 loop
+    select id into nid from public.norms where ref = format('§ 5%s ZZBUND', lpad(i::text, 2, '0'));
+    perform pg_temp.res(run, nid, case when i <= 3 then 'changed' else 'ok' end, case when i <= 3 then 'hb5-' || i end);
+  end loop;
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if not cr.failed or cr.error is distinct from 'Notbremse: 3 von 20 geprüften Normen geändert' then
+    raise exception 'FAIL B-c: brake failed=% error=%', cr.failed, cr.error; end if;
+  if cr.changed <> 0 or cr.ok <> 17 then raise exception 'FAIL B-c: counters ok=% changed=%', cr.ok, cr.changed; end if;
+  select count(*) into n from public.norms x join public.card_norms cn on cn.norm_id = x.id join public.cards c on c.id = cn.card_id
+   where x.ref like '§ 5__ ZZBUND' and c.status <> 'active';
+  if n <> 0 then raise exception 'FAIL B-c: % cards hidden despite Notbremse', n; end if;
+  select count(*) into n from public.norms
+   where ref like '§ 5__ ZZBUND' and check_status = 'unchecked' and check_error = 'Notbremse' and pending_hash is null;
+  if n <> 3 then raise exception 'FAIL B-c: % norms Notbremse, expected 3', n; end if;
+  -- mit den 30 Bundes-Füllnormen: 3 von 50 → keine Bremse
+  run := public.start_federal_check();
+  perform pg_temp.fill_bund(run);
+  for i in 1..20 loop
+    select id into nid from public.norms where ref = format('§ 5%s ZZBUND', lpad(i::text, 2, '0'));
+    perform pg_temp.res(run, nid, case when i <= 3 then 'changed' else 'ok' end, case when i <= 3 then 'hb5-' || i end);
+  end loop;
+  perform pg_temp.res(run, nb1, 'changed', 'hb1');
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if cr.failed then raise exception 'FAIL B-c: 4 of 51 triggered Notbremse: %', cr.error; end if;
+  if cr.changed <> 4 or cr.ok <> 47 then raise exception 'FAIL B-c: counters ok=% changed=%', cr.ok, cr.changed; end if;
+
+  -- -------------------------------------------------------------------------
+  -- B-d/e: Sicherheitsnetz im Nachtlauf – Bundesnorm seit 8 Tagen ohne Prüfung → Karten mit Vermerk aus;
+  -- seit 2 Tagen → unberührt
+  -- -------------------------------------------------------------------------
+  nb2 := pg_temp.mk(lawb, '§ 2 ZZBUND', 'active', 'gii:zzbund'); cb2 := pg_temp.card_of(nb2);
+  nb3 := pg_temp.mk(lawb, '§ 3 ZZBUND', 'active', 'gii:zzbund'); cb3 := pg_temp.card_of(nb3);
+  nb4 := pg_temp.mk(lawb, '§ 4 ZZBUND', 'active', 'gii:zzbund'); cb4 := pg_temp.card_of(nb4);
+  nb5 := pg_temp.mk(lawb, '§ 5 ZZBUND', 'active', 'gii:zzbund'); cb5 := pg_temp.card_of(nb5);
+  -- zuletzt vor 8 Tagen geprüft (ok)
+  update public.norms set check_status = 'ok', checked_at = now() - interval '8 days' where id = nb2;
+  -- nie geprüft, Norm vor 8 Tagen angelegt
+  update public.norms set fetched_at = now() - interval '8 days' where id = nb3;
+  -- seit 8 Tagen ungeprüft, zuletzt gestern versucht
+  update public.norms set check_status = 'unchecked', unchecked_since = now() - interval '8 days',
+         checked_at = now() - interval '1 day' where id = nb5;
+  -- seit 2 Tagen ungeprüft (checked_at älter zählt nicht)
+  update public.norms set check_status = 'unchecked', check_error = 'Zeitüberschreitung',
+         unchecked_since = now() - interval '2 days', checked_at = now() - interval '9 days',
+         fetched_at = now() - interval '9 days' where id = nb4;
+  run := public.start_norm_check();
+  perform pg_temp.fill(run);
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if cr.failed or cr.ok <> 30 or cr.changed <> 0 then raise exception 'FAIL B-d: counters ok=% changed=%', cr.ok, cr.changed; end if;
+  select count(*) into n from public.norms x
+   where exists (select 1 from public.card_norms cn where cn.norm_id = x.id) and x.source not like 'gii:%';
+  if cr.ok + cr.changed + cr.unchecked <> n then raise exception 'FAIL B-d: federal norms counted'; end if;
+  foreach nid in array array[cb2, cb3, cb5] loop
+    if pg_temp.card_status(nid) <> 'hidden_law_change' then raise exception 'FAIL B-d: card % is %', nid, pg_temp.card_status(nid); end if;
+    if (select auto_fix_note from public.cards where id = nid) is distinct from note then raise exception 'FAIL B-d: note missing on %', nid; end if;
+  end loop;
+  select count(*) into n from public.norms where id in (nb2, nb3, nb5) and stale;
+  if n <> 3 then raise exception 'FAIL B-d: % of 3 norms stale', n; end if;
+  select * into nr from public.norms where id = nb2;
+  if nr.check_status <> 'ok' or nr.checked_at <> now() - interval '8 days' then
+    raise exception 'FAIL B-d: status/checked_at changed (%/%)', nr.check_status, nr.checked_at; end if;
+  select * into nr from public.norms where id = nb4;
+  if nr.stale or nr.check_status <> 'unchecked' or nr.check_error is distinct from 'Zeitüberschreitung'
+     or nr.unchecked_since <> now() - interval '2 days' or nr.checked_at <> now() - interval '9 days' then
+    raise exception 'FAIL B-e: 2-day norm touched (stale=% status=% since=%)', nr.stale, nr.check_status, nr.unchecked_since; end if;
+  if pg_temp.card_status(cb4) <> 'active' then raise exception 'FAIL B-e: 2-day card %', pg_temp.card_status(cb4); end if;
+  if pg_temp.card_status(fb) <> 'active' then raise exception 'FAIL B-e: fresh federal filler card hidden'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- B-f: danach Bundeslauf ok → Karten wieder aktiv
+  -- -------------------------------------------------------------------------
+  run := public.start_federal_check();
+  perform pg_temp.fill_bund(run);
+  perform pg_temp.res(run, nb2, 'ok');
+  perform pg_temp.res(run, nb3, 'ok');
+  perform pg_temp.res(run, nb5, 'ok');
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if cr.failed then raise exception 'FAIL B-f: run failed: %', cr.error; end if;
+  foreach nid in array array[cb2, cb3, cb5] loop
+    if pg_temp.card_status(nid) <> 'active' then raise exception 'FAIL B-f: card % is %', nid, pg_temp.card_status(nid); end if;
+    if (select auto_fix_note from public.cards where id = nid) is not null then raise exception 'FAIL B-f: note left on %', nid; end if;
+  end loop;
+  select count(*) into n from public.norms where id in (nb2, nb3, nb5) and not stale and check_status = 'ok' and unchecked_since is null;
+  if n <> 3 then raise exception 'FAIL B-f: % of 3 norms ok', n; end if;
+
+  -- =========================================================================
+  -- 0007b / R10: fehlende (aufgehobene) Norm = changed mit pending_hash 'weggefallen'
+  -- =========================================================================
+  n18 := pg_temp.mk(law, '§ 18 ZZTEST', 'active'); c18 := pg_temp.card_of(n18);
+  n19 := pg_temp.mk(law, '§ 19 ZZTEST', 'active'); c19 := pg_temp.card_of(n19);
+  run := public.start_norm_check();
+  perform pg_temp.fill(run);
+  perform pg_temp.res(run, n18, 'changed', null, 'Norm im Dokument nicht gefunden');
+  perform pg_temp.res(run, n19, 'changed', null, null);
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if cr.failed or cr.changed <> 1 or cr.ok <> 30 then
+    raise exception 'FAIL R10: counters ok=% changed=% failed=%', cr.ok, cr.changed, cr.failed; end if;
+  select * into nr from public.norms where id = n18;
+  if nr.check_status <> 'changed' or nr.pending_hash is distinct from 'weggefallen' or nr.pending_text is distinct from ''
+     or nr.check_error is distinct from 'Norm im Dokument nicht gefunden' then
+    raise exception 'FAIL R10: status=% pending=% text=% error=%', nr.check_status, nr.pending_hash, nr.pending_text, nr.check_error; end if;
+  if nr.text_hash <> 'hash § 18 ZZTEST' then raise exception 'FAIL R10: text_hash changed'; end if;
+  if pg_temp.card_status(c18) <> 'hidden_law_change' then raise exception 'FAIL R10: card %', pg_temp.card_status(c18); end if;
+  -- ohne Fehlertext bleibt changed ohne Text ungeprüft
+  select * into nr from public.norms where id = n19;
+  if nr.check_status <> 'unchecked' or nr.check_error is distinct from 'changed ohne neuen Text' or nr.pending_hash is not null then
+    raise exception 'FAIL R10: textless without error status=% error=%', nr.check_status, nr.check_error; end if;
+  if pg_temp.card_status(c19) <> 'active' then raise exception 'FAIL R10: textless card %', pg_temp.card_status(c19); end if;
+
+  -- Wiederholung: keine neue Änderung, Norm bleibt offen; zählt nicht für die Notbremse
+  -- (1 changed von 2 Ergebniszeilen würde sonst die 10-%-Regel auslösen)
+  run := public.start_norm_check();
+  perform pg_temp.res(run, n18, 'changed', null, 'Norm im Dokument nicht gefunden');
+  perform pg_temp.res(run, (select id from public.norms where ref = '§ 901 ZZTEST'), 'ok');
+  perform public.finalize_norm_check(run);
+  select * into cr from public.check_runs where id = run;
+  if cr.failed then raise exception 'FAIL R10 repeat: Notbremse: %', cr.error; end if;
+  if cr.changed <> 1 then raise exception 'FAIL R10 repeat: changed counter %', cr.changed; end if;
+  select * into nr from public.norms where id = n18;
+  if nr.check_status <> 'changed' or nr.pending_hash is distinct from 'weggefallen' or nr.pending_text is distinct from '' then
+    raise exception 'FAIL R10 repeat: status=% pending=%', nr.check_status, nr.pending_hash; end if;
+  if pg_temp.card_status(c18) <> 'hidden_law_change' then raise exception 'FAIL R10 repeat: card %', pg_temp.card_status(c18); end if;
+
+  -- take_over_norm verweigert die weggefallene Norm
+  b := false;
+  begin
+    perform public.take_over_norm(n18, array[c18]);
+  exception when others then
+    if sqlerrm not like '%weggefallen%' then raise exception 'FAIL R10 take over: unexpected error %', sqlerrm; end if;
+    b := true;
+  end;
+  if not b then raise exception 'FAIL R10 take over: did not raise'; end if;
+  select * into nr from public.norms where id = n18;
+  if nr.pending_hash is distinct from 'weggefallen' or nr.text_hash <> 'hash § 18 ZZTEST' then
+    raise exception 'FAIL R10 take over: norm changed (%/%)', nr.text_hash, nr.pending_hash; end if;
+  if pg_temp.card_status(c18) <> 'hidden_law_change' then raise exception 'FAIL R10 take over: card %', pg_temp.card_status(c18); end if;
 
   -- -------------------------------------------------------------------------
   -- Abschluss: ein Lauf lässt sich nicht zweimal abschließen
