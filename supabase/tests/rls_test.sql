@@ -302,7 +302,8 @@ begin
     end if;
   end loop;
   foreach t in array array['start_norm_check()','start_federal_check()','run_norm_check()','finalize_norm_check(uuid)','apply_manual_check(uuid,text,text)',
-                           'take_over_norm(uuid,uuid[])','record_claude_run(int,int,int,int,int,text)'] loop
+                           'take_over_norm(uuid,uuid[])','record_claude_run(int,int,int,int,int,text)',
+                           'remove_card_norms(uuid,uuid[])','clear_placeholder_cards(uuid)'] loop
     if has_function_privilege('anon', 'public.' || t, 'execute')
        or has_function_privilege('authenticated', 'public.' || t, 'execute') then
       raise exception 'FAIL: anon/authenticated can execute %', t;
@@ -311,6 +312,34 @@ begin
       raise exception 'FAIL: service_role cannot execute %', t;
     end if;
   end loop;
+
+  -- 0009: Schutzregeln der Löschfunktionen (als Besitzer)
+  begin
+    perform public.remove_card_norms(c1, array[nrm]);
+    raise exception 'FAIL: remove_card_norms removed the last norm of a card';
+  exception when raise_exception then
+    if sqlerrm like 'FAIL:%' then raise; end if;
+  end;
+  if not exists (select 1 from public.card_norms where card_id = c1 and norm_id = nrm) then
+    raise exception 'FAIL: remove_card_norms changed card_norms despite refusing';
+  end if;
+  begin
+    perform public.clear_placeholder_cards(law);
+    raise exception 'FAIL: clear_placeholder_cards ignored real cards (Ladesperre)';
+  exception when raise_exception then
+    if sqlerrm like 'FAIL:%' then raise; end if;
+  end;
+  if not exists (select 1 from public.cards where id = c1) then
+    raise exception 'FAIL: clear_placeholder_cards removed a real card';
+  end if;
+  insert into public.laws(id,category_id,short_name,full_name,sort)
+    values ('00000000-0000-0000-0000-0000000000d2',cat,'ZZTEST2','ZZ Testgesetz 2',999);
+  insert into public.cards(law_id,kind,front,back,explanation,norm_ref)
+    values ('00000000-0000-0000-0000-0000000000d2','wissen','Testkarte – wird ersetzt','x','x','x');
+  n := public.clear_placeholder_cards('00000000-0000-0000-0000-0000000000d2');
+  if n <> 1 or exists (select 1 from public.cards where law_id = '00000000-0000-0000-0000-0000000000d2') then
+    raise exception 'FAIL: clear_placeholder_cards did not remove the placeholder';
+  end if;
 
   -- 0007a: interne Hilfsfunktionen kann außer dem Owner niemand ausführen
   foreach t in array array['norm_release_cards(uuid)','norm_mark_ok(uuid)','norm_mark_changed(uuid,text,text,text)',

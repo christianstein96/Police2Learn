@@ -82,13 +82,14 @@ describe('validateLawFile', () => {
 })
 
 describe('buildLoadSql', () => {
-  it('enthält delete, on conflict und card_norms', () => {
+  it('entfernt Platzhalter über clear_placeholder_cards, dann on conflict und card_norms', () => {
     const sql = buildLoadSql(make())
-    expect(sql).toContain('delete from public.cards where law_id')
+    expect(sql).toContain('perform public.clear_placeholder_cards(v_law);')
+    expect(sql).not.toMatch(/\bdelete\s+from\b|\btruncate\b|\bdrop\s/i)
     expect(sql).toContain('on conflict (law_id, ref)')
     expect(sql).toContain('insert into public.card_norms')
     expect(sql.startsWith('do $load$')).toBe(true)
-    expect(sql.indexOf('delete from')).toBeLessThan(sql.indexOf('on conflict'))
+    expect(sql.indexOf('clear_placeholder_cards')).toBeLessThan(sql.indexOf('on conflict'))
     expect(sql.indexOf('on conflict')).toBeLessThan(sql.indexOf('insert into public.cards'))
   })
   it('lässt Texte mit Hochkomma und $c$ unverändert und wählt anderes Tag', () => {
@@ -186,7 +187,7 @@ describe('Ladesperre', () => {
   it('Standard: bricht ab, wenn das Gesetz schon echte Karten hat, vor dem delete', () => {
     const sql = buildLoadSql(make())
     expect(sql).toMatch(/if exists \(select 1 from public\.cards where law_id = v_law and front <> \$c\$Testkarte – wird ersetzt\$c\$\) then raise exception \$c\$Ladesperre/)
-    expect(sql.indexOf('Ladesperre')).toBeLessThan(sql.indexOf('delete from public.cards'))
+    expect(sql.indexOf('Ladesperre')).toBeLessThan(sql.indexOf('clear_placeholder_cards'))
   })
   it('rebuild: true lässt die Sperre weg', () => {
     const sql = buildLoadSql(make(), { rebuild: true })

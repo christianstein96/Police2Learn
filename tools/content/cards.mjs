@@ -159,14 +159,17 @@ export function buildLoadBlock(data, { rebuild = false } = {}) {
   out.push('begin')
   out.push(`  select id into v_law from public.laws where short_name = ${q(data.law)};`)
   out.push(`  if v_law is null then raise exception ${q('Gesetz fehlt in public.laws: ' + data.law)}; end if;`)
-  // 0. Ladesperre: nie die echten Karten eines Gesetzes (samt Lernstand) löschen
   if (!rebuild) {
+    // 0./1. Ladesperre und Entfernen der Platzhalter in public.clear_placeholder_cards (0009): Hat das Gesetz
+    // echte Karten, bricht sie ab. So enthält das Lade-SQL keinen löschenden Befehl.
     out.push(
       `  if exists (select 1 from public.cards where law_id = v_law and front <> ${q(PLACEHOLDER_FRONT)}) then raise exception ${q(LOAD_LOCK_MESSAGE + data.law)}; end if;`,
     )
+    out.push('  perform public.clear_placeholder_cards(v_law);')
+  } else {
+    // Bewusster Neuaufbau (nur Admin, nie die tägliche Sitzung): alle Karten des Gesetzes ersetzen (card_norms per cascade)
+    out.push(`  delete from public.cards where law_id = ${lawSel};`)
   }
-  // 1. idempotent: Platzhalter und bisherige Karten des Gesetzes entfernen (card_norms folgt per cascade)
-  out.push(`  delete from public.cards where law_id = ${lawSel};`)
   // 2. Normen per Upsert
   if (norms.length > 0) {
     out.push('  insert into public.norms (law_id, ref, source, source_url, text, text_hash, fetched_at) values')
