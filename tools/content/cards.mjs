@@ -1,4 +1,8 @@
 import { hashNormText } from './norm-text.mjs'
+import { sourceForLaw } from './sources.mjs'
+
+/** Quellkennung wie in norms.source (siehe sourceForLaw). */
+export const SOURCE_ID = /^(kba|(gii|bayern|eu):[\w.-]+)$/
 
 /** Die 15 short_names aus supabase/seed_katalog.sql. */
 export const LAWS = [
@@ -37,6 +41,10 @@ export function validateLawFile(data) {
     else if (refs.has(n.ref)) errors.push(`${label}: ref doppelt`)
     else refs.add(n.ref)
     if (!isText(n?.source_url)) errors.push(`${label}: source_url fehlt`)
+    // Nur das Format; fehlt die Angabe im Tatbestandskatalog, bricht buildLoadBlock mit Hinweis ab.
+    if (n?.source !== undefined && !(typeof n.source === 'string' && SOURCE_ID.test(n.source))) {
+      errors.push(`${label}: source „${n.source}“ unlesbar (erwartet gii:…, bayern:…, eu:… oder kba)`)
+    }
     if (typeof n?.text !== 'string' || n.text.length < 40) {
       errors.push(`${label}: Text fehlt oder kürzer als 40 Zeichen`)
     } else if (n.text_hash !== hashNormText(n.text)) {
@@ -99,12 +107,28 @@ export function validateLawFile(data) {
  * Geprüft wird `$text$`, damit auch Tags, die erst über die Textgrenze zum Delimiter
  * würden (Text endet auf `$c`, beginnt mit `c$`), ausgeschlossen sind.
  */
-function pickTag(texts, prefix) {
+export function pickTag(texts, prefix) {
   const padded = texts.map((t) => `$${t}$`)
   for (let i = 0; ; i++) {
     const tag = `$${prefix}${i === 0 ? '' : i}$`
     if (!padded.some((t) => t.includes(tag))) return tag
   }
+}
+
+/**
+ * Quelle einer Norm für norms.source (Spalte ist not null): angegebene `source`, sonst die Quelle des
+ * Gesetzes. Der Tatbestandskatalog mischt Quellen: dort ohne Angabe nur „TBNR nnnnnn“ (→ kba).
+ */
+export function normSource(law, norm) {
+  if (norm.source !== undefined) {
+    if (typeof norm.source !== 'string' || !SOURCE_ID.test(norm.source)) throw new Error(`${norm.ref}: source „${norm.source}“ unlesbar`)
+    return norm.source
+  }
+  if (law === 'TBNR') {
+    if (/^TBNR \d{6}$/.test(String(norm.ref))) return 'kba'
+    throw new Error(`${norm.ref}: im Tatbestandskatalog muss die Norm ihre source angeben (z. B. gii:stvo_2013)`)
+  }
+  return sourceForLaw(law)
 }
 
 /**
@@ -116,7 +140,7 @@ export function buildLoadBlock(data) {
   const cards = data.cards ?? []
   const texts = [
     data.law,
-    ...norms.flatMap((n) => [n.ref, n.source_url, n.text, n.text_hash]),
+    ...norms.flatMap((n) => [n.ref, normSource(data.law, n), n.source_url, n.text, n.text_hash]),
     ...cards.flatMap((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]),
   ].map(String)
   const t = pickTag(texts, 'c')
@@ -132,10 +156,10 @@ export function buildLoadBlock(data) {
   out.push(`  delete from public.cards where law_id = ${lawSel};`)
   // 2. Normen per Upsert
   if (norms.length > 0) {
-    out.push('  insert into public.norms (law_id, ref, source_url, text, text_hash, fetched_at) values')
+    out.push('  insert into public.norms (law_id, ref, source, source_url, text, text_hash, fetched_at) values')
     out.push(
       norms
-        .map((n) => `    (v_law, ${q(n.ref)}, ${q(n.source_url)}, ${q(n.text)}, ${q(n.text_hash)}, now())`)
+        .map((n) => `    (v_law, ${q(n.ref)}, ${q(normSource(data.law, n))}, ${q(n.source_url)}, ${q(n.text)}, ${q(n.text_hash)}, now())`)
         .join(',\n'),
     )
     out.push(

@@ -155,3 +155,29 @@ describe('buildLoadSql', () => {
     })
   })
 })
+
+describe('buildLoadBlock: Quelle der Normen (norms.source ist not null)', () => {
+  it('setzt source aus dem Gesetz', () => {
+    const b = buildLoadBlock(make())
+    expect(b).toContain('insert into public.norms (law_id, ref, source, source_url, text, text_hash, fetched_at) values')
+    expect(b).toContain('$c$gii:stgb$c$')
+  })
+  it('übernimmt eine angegebene source', () => {
+    const d = make({ law: 'TBNR' })
+    d.norms[0].source = 'gii:stvo_2013'
+    expect(buildLoadBlock(d)).toContain('$c$gii:stvo_2013$c$')
+  })
+  it('TBNR: TBNR-Fundstelle ohne source wird kba', () => {
+    const d = make({ law: 'TBNR', normRef: 'TBNR 123624' })
+    expect(buildLoadBlock(d)).toContain('$c$kba$c$')
+  })
+  it('TBNR: andere Fundstelle ohne source wirft', () => {
+    const d = make({ law: 'TBNR', normRef: '§ 24 StVO' })
+    expect(() => buildLoadBlock(d)).toThrow(/source/)
+  })
+  it('validateLawFile meldet eine unlesbare source', () => {
+    const d = make()
+    d.norms[0].source = 'irgendwo'
+    expect(validateLawFile(d).join(' ')).toMatch(/source/)
+  })
+})
