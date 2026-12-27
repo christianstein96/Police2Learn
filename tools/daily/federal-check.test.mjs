@@ -50,7 +50,7 @@ describe('parseTargets', () => {
 describe('SQL der Bundespr\u00fcfung', () => {
   it('Start: schlie\u00dft liegen gebliebene Bundesl\u00e4ufe als Fehler, startet einen Lauf, liefert Ziele und Pr\u00fcfsumme', () => {
     const sql = startSql()
-    expect(sql).toMatch(/update public\.check_runs set finished_at = now\(\), failed = true/)
+    expect(sql).toMatch(/update public\.check_runs set finished_at = started_at, failed = true/)
     expect(sql).toMatch(/scope = 'bund' and finished_at is null/)
     expect(sql).toContain('public.start_federal_check()')
     expect(sql).toContain("source like 'gii:%'")
@@ -96,11 +96,28 @@ describe('SQL der Bundespr\u00fcfung', () => {
     expect(() => phase2Sql(items, [2], MD5)).toThrow(/kein Text/)
     expect(() => phase2Sql(items, [99], MD5)).toThrow(/unbekannt/)
   })
-  it('Phase 2 begrenzt auf 11 Texte, wenn die Notbremse ohnehin greift', () => {
-    const many = Array.from({ length: 20 }, (_, i) => ({ idx: i + 1, source: 'gii:stgb', ref: `\u00a7 ${i + 1} StGB`, via: 'gii', status: 'found', text: TEXT(i), hash: hashNormText(TEXT(i)) }))
-    const sql = phase2Sql(many, many.map((m) => m.idx), MD5)
-    const rows = sql.match(/^\s*\(\d+, '[0-9a-f]{64}'/gm)
-    expect(rows).toHaveLength(11)
+  it('Phase 2 verweigert mehr als 10 Nummern (dann hat Phase 1 die Notbremse gesetzt)', () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({ idx: i + 1, source: 'gii:stgb', ref: `\u00a7 ${i + 1} StGB`, via: 'gii', status: 'found', text: TEXT(i), hash: hashNormText(TEXT(i)) }))
+    expect(() => phase2Sql(many, many.map((m) => m.idx), MD5)).toThrow(/Notbremse/)
+    expect(() => phase2Sql(many, many.slice(0, 10).map((m) => m.idx), MD5)).not.toThrow()
+  })
+  it('Notbremse: Phase 1 z\u00e4hlt wie finalize und gibt ge\u00e4nderten Normen statt Text einen Platzhalter', () => {
+    const sql = phase1Sql(items, MD5)
+    // Z\u00e4hlung wie finalize_norm_check 0007b: abweichend, fehlend (au\u00dfer erneut weggefallen), Rückkehr bei offener \u00c4nderung
+    expect(sql).toContain("(status = 'changed' and kind = 'found')")
+    expect(sql).toContain("(kind = 'changed' and pending_hash is distinct from 'weggefallen')")
+    expect(sql).toContain("(status = 'ok' and pending_hash is not null)")
+    expect(sql).toContain('(x.changed_n > 10 or x.changed_n * 10 > x.reported_n) as brake')
+    expect(sql).toMatch(/case when brk\.brake and e0\.status = 'changed' and e0\.kind = 'found' and e0\.text0 is null\s+then '' else e0\.text0 end as new_text/)
+    // need_text nur f\u00fcr Zeilen ohne Text: im Bremsfall leer
+    expect(sql).toMatch(/where status = 'changed' and kind = 'found' and new_text is null/)
+    expect(sql).toContain("'brake', (select brake from brk)")
+  })
+  it('Abschluss bricht ab, wenn ein Platzhalter je in pending_hash l\u00e4nde', () => {
+    expect(finalizeSql()).toMatch(/pending_hash !~ '\^\[0-9a-f\]\{64\}\$'\) then\s+raise exception/)
+  })
+  it('liegen gebliebener Lauf: finished_at = started_at (36-h-Alarm bleibt)', () => {
+    expect(startSql()).toContain('set finished_at = started_at, failed = true')
   })
 })
 

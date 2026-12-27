@@ -15,6 +15,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { hashNormText, normalizeNormText } from '../content/norm-text.mjs'
 import { pickTag, SOURCE_ID } from '../content/cards.mjs'
+import { contentPath, reexecWithProxy } from './cli.mjs'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
@@ -333,6 +334,7 @@ export function buildOpsSql(ops, { loadNorm = loadNormFromFile } = {}) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  reexecWithProxy()
   const [input, output] = process.argv.slice(2)
   if (!input || !output) {
     console.error('Aufruf: node tools/daily/sql.mjs <eingabe.json> <ausgabe.sql>')
@@ -342,7 +344,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   try {
     const data = JSON.parse(readFileSync(input, 'utf8'))
     const ops = Array.isArray(data) ? data : data?.ops
-    writeFileSync(output, buildOpsSql(ops))
+    writeFileSync(contentPath(output), buildOpsSql(ops))
     console.log(`${ops.length} Operationen → ${output}`)
     console.log('Nächster Schritt: Datei mit dem Read-Werkzeug lesen und den Inhalt unverändert an execute_sql übergeben.')
   } catch (err) {

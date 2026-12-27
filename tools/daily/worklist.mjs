@@ -3,6 +3,7 @@
 //   node tools/daily/worklist.mjs [ausgabe.sql]   (Standard: content/daily/worklist.sql)
 // Die Sitzung liest die Datei mit dem Read-Werkzeug und übergibt sie unverändert an execute_sql.
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { contentPath } from './cli.mjs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -89,7 +90,7 @@ select json_build_object(
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const out = resolve(process.argv[2] ?? fileURLToPath(new URL('../../content/daily/worklist.sql', import.meta.url)))
+  const out = contentPath(process.argv[2] ?? fileURLToPath(new URL('../../content/daily/worklist.sql', import.meta.url)))
   mkdirSync(dirname(out), { recursive: true })
   writeFileSync(out, worklistQuery())
   console.log(`→ ${out}`)

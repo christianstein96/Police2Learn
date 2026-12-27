@@ -12,6 +12,7 @@ export const LAWS = [
 
 const EINGRIFFSRECHT = new Set(['PAG', 'StPO'])
 const PLACEHOLDER_FRONT = 'Testkarte – wird ersetzt'
+const LOAD_LOCK_MESSAGE = 'Ladesperre: Gesetz hat bereits Karten, Laden nur für Gesetze ohne Karten: '
 const isText = (v) => typeof v === 'string' && v.trim() !== ''
 
 /** Erlaubter Fallanteil (0..1) je Gesetz: [min, max]. */
@@ -134,14 +135,20 @@ export function normSource(law, norm) {
 /**
  * Inneres plpgsql-Block-Statement (`declare … begin … end;`) ohne äußeren do-Wrapper.
  * Wirft per exception, wenn das Gesetz in public.laws fehlt.
+ * Ladesperre: Hat das Gesetz schon echte Karten (nicht nur Platzhalter), bricht das SQL vor dem Löschen ab.
+ * Nur mit `{rebuild: true}` (bewusster Neuaufbau, nie in der täglichen Sitzung) entfällt die Sperre.
+ * @param {object} data
+ * @param {{rebuild?: boolean}} [opts]
  */
-export function buildLoadBlock(data) {
+export function buildLoadBlock(data, { rebuild = false } = {}) {
   const norms = data.norms ?? []
   const cards = data.cards ?? []
   const texts = [
     data.law,
     ...norms.flatMap((n) => [n.ref, normSource(data.law, n), n.source_url, n.text, n.text_hash]),
     ...cards.flatMap((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]),
+    PLACEHOLDER_FRONT,
+    LOAD_LOCK_MESSAGE + data.law,
   ].map(String)
   const t = pickTag(texts, 'c')
   const q = (s) => `${t}${s}${t}`
@@ -152,6 +159,12 @@ export function buildLoadBlock(data) {
   out.push('begin')
   out.push(`  select id into v_law from public.laws where short_name = ${q(data.law)};`)
   out.push(`  if v_law is null then raise exception ${q('Gesetz fehlt in public.laws: ' + data.law)}; end if;`)
+  // 0. Ladesperre: nie die echten Karten eines Gesetzes (samt Lernstand) löschen
+  if (!rebuild) {
+    out.push(
+      `  if exists (select 1 from public.cards where law_id = v_law and front <> ${q(PLACEHOLDER_FRONT)}) then raise exception ${q(LOAD_LOCK_MESSAGE + data.law)}; end if;`,
+    )
+  }
   // 1. idempotent: Platzhalter und bisherige Karten des Gesetzes entfernen (card_norms folgt per cascade)
   out.push(`  delete from public.cards where law_id = ${lawSel};`)
   // 2. Normen per Upsert
@@ -180,8 +193,8 @@ export function buildLoadBlock(data) {
 }
 
 /** Vollständiges, atomares Lade-SQL (`do $load$ … $load$;`). */
-export function buildLoadSql(data) {
-  const block = buildLoadBlock(data)
+export function buildLoadSql(data, opts = {}) {
+  const block = buildLoadBlock(data, opts)
   const t = pickTag([block], 'load') // der Block enthält alle Texte samt inneren Tags
   return `do ${t}\n${block}\n${t};\n`
 }

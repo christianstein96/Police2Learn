@@ -181,3 +181,16 @@ describe('buildLoadBlock: Quelle der Normen (norms.source ist not null)', () => 
     expect(validateLawFile(d).join(' ')).toMatch(/source/)
   })
 })
+
+describe('Ladesperre', () => {
+  it('Standard: bricht ab, wenn das Gesetz schon echte Karten hat, vor dem delete', () => {
+    const sql = buildLoadSql(make())
+    expect(sql).toMatch(/if exists \(select 1 from public\.cards where law_id = v_law and front <> \$c\$Testkarte – wird ersetzt\$c\$\) then raise exception \$c\$Ladesperre/)
+    expect(sql.indexOf('Ladesperre')).toBeLessThan(sql.indexOf('delete from public.cards'))
+  })
+  it('rebuild: true lässt die Sperre weg', () => {
+    const sql = buildLoadSql(make(), { rebuild: true })
+    expect(sql).not.toContain('Ladesperre')
+    expect(sql).toContain('delete from public.cards where law_id')
+  })
+})

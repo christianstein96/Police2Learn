@@ -1,10 +1,9 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it } from 'vitest'
 import { hashNormText } from '../content/norm-text.mjs'
 import {
   buildOpsSql,
@@ -180,10 +179,14 @@ describe('buildOpsSql', () => {
   })
 })
 
+const CONTENT_TMP = fileURLToPath(new URL('../../content/daily/test-tmp/', import.meta.url))
+
 describe('CLI node tools/daily/sql.mjs', () => {
+  afterAll(() => rmSync(CONTENT_TMP, { recursive: true, force: true }))
   const cli = fileURLToPath(new URL('./sql.mjs', import.meta.url))
   const run = (ops) => {
-    const dir = mkdtempSync(join(tmpdir(), 'daily-sql-'))
+    mkdirSync(CONTENT_TMP, { recursive: true })
+    const dir = mkdtempSync(join(CONTENT_TMP, 'daily-sql-'))
     const input = join(dir, 'ops.json')
     const output = join(dir, 'ops.sql')
     writeFileSync(input, JSON.stringify(ops))

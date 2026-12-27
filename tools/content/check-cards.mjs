@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // CLI: node tools/content/check-cards.mjs <file>   (ohne Endung, z. B. "stgb")
 // Validiert content/<file>.json und schreibt bei Erfolg content/<file>.load.sql.
+// Das Lade-SQL bricht ab, wenn das Gesetz schon Karten hat (Ladesperre). Nur `--rebuild` (bewusster
+// Neuaufbau durch den Admin, nie in der täglichen Sitzung) ersetzt vorhandene Karten samt Lernstand.
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { buildLoadSql, validateLawFile } from './cards.mjs'
 import { lawFileName } from './sources.mjs'
 
-const arg = process.argv[2]
+const args = process.argv.slice(2)
+const rebuild = args.includes('--rebuild')
+const arg = args.find((a) => a !== '--rebuild')
 if (!arg) {
   console.error('Aufruf: node tools/content/check-cards.mjs <file>   (z. B. stgb, freizuegg-eu)')
   process.exit(2)
@@ -34,7 +38,7 @@ if (errors.length) {
 }
 
 const out = `${contentDir}${base}.load.sql`
-writeFileSync(out, buildLoadSql(data))
+writeFileSync(out, buildLoadSql(data, { rebuild }))
 const falls = data.cards.filter((c) => c.kind === 'fall').length
 console.log(`${data.law}: ${data.cards.length} Karten, Fallanteil ${Math.round((falls / data.cards.length) * 100)} % (${falls}), ${data.norms.length} Normen`)
 console.log(`→ ${out}`)

@@ -19,21 +19,30 @@ beantwortet Rückfragen: Was nicht sicher geht, bekommt einen Vermerk (`auto_fix
   (falsche ID → Abbruch, nichts geändert).
 - **Karten** nur per `update … where id` (Operation `card_update`/`card_note`), nie löschen und neu anlegen.
   `card_norms` nur um die Differenz (`card_norms`). Einzige Ausnahme: Erstbefüllung eines Gesetzes ohne Karten.
-- **Node** immer mit `NODE_USE_ENV_PROXY=1` (die Skripte starten sich sonst selbst damit neu). Fehlt
-  `node_modules` (frische Sitzung), zuerst `npm ci`.
-- **Arbeitsdateien** nur unter `content/daily/` (gitignoriert) oder im Scratch-Verzeichnis. Karteninhalte und
-  Normtexte nie ins Repository.
+- **Befehle nur in diesen festen Formen** (genau so, vom Repository-Wurzelverzeichnis aus):
+  - `npm ci` (nur wenn `node_modules` fehlt, also in einer frischen Sitzung zuerst)
+  - `node tools/daily/<skript>.mjs …` (`federal-check`, `worklist`, `sql`, `norm-fetch`)
+  - `node tools/content/fetch-norms.mjs …` und `node tools/content/check-cards.mjs <datei>` (nur Schritt 6)
+  - `git status` / `git log` (nur lesen)
+
+  Keine Umgebungsvariable davor (die Skripte setzen `NODE_USE_ENV_PROXY=1` selbst), kein `node -e`, kein
+  `npx`, kein `cd`, keine Verkettung mit `&&`, `;` oder `|`, keine Umleitung. Andere Befehle sind nicht
+  freigegeben; wird einer verweigert, nicht umgehen, sondern in der Bilanz vermerken.
+- **Arbeitsdateien** nur unter `content/` (gitignoriert), geschrieben mit dem Write-Werkzeug; die Skripte
+  schreiben ebenfalls nur dorthin. Karteninhalte und Normtexte nie ins Repository.
 - **Nie** committen oder pushen. Die Edge Function nie ändern oder deployen. Keine Migrationen.
 - **Nur amtliche Quellen** (gesetze-im-internet.de, gesetze-bayern.de, EUR-Lex/Cellar, KBA, ersatzweise
   rechtsinformationen.bund.de). **TBNR, Euro-Beträge, Punkte, Fahrverbote nie aus dem Gedächtnis**, nur aus
   dem Normtext in der Datenbank bzw. dem frisch abgerufenen amtlichen Text.
-- **Zweitprüfung:** Jede geänderte, freigeschaltete oder neue Karte prüft vor dem Freischalten ein
-  unabhängiger Subagent gegen den Normtext (bei offener Änderung gegen `pending_text`). Gib ihm Karte und
-  Normtext, nicht deine Begründung. Beanstandet er etwas, korrigierst du oder setzt einen Vermerk.
+- **Zweitprüfung:** Jede Karte, die geändert, freigeschaltet oder neu angelegt wird, prüft **vorher** ein
+  unabhängiger Subagent gegen den Normtext (bei offener Änderung gegen `pending_text`). Das gilt auch für
+  unveränderte Karten, die wieder aktiv werden (Schritt 4 „passt weiterhin“, Schritt 5 „Meldung
+  unbegründet“). Gib ihm Karte und Normtext (bei Meldungen auch den Meldetext), nicht deine Begründung.
+  Beanstandet er etwas, korrigierst du oder setzt einen Vermerk.
 
 So führst du eine Operationsdatei aus:
 1. Operationen als JSON-Liste schreiben, z. B. `content/daily/ops-1.json`.
-2. `NODE_USE_ENV_PROXY=1 node tools/daily/sql.mjs content/daily/ops-1.json content/daily/ops-1.sql`
+2. `node tools/daily/sql.mjs content/daily/ops-1.json content/daily/ops-1.sql`
 3. `content/daily/ops-1.sql` mit Read lesen und unverändert an `execute_sql` übergeben. Die Datei ist ein
    atomarer Block: Bricht eine Operation ab, ist nichts geändert. Das Ergebnis listet jede Operation.
 
@@ -53,7 +62,7 @@ Operationen (`op`):
 
 `from` ist eine Datei von `tools/daily/norm-fetch.mjs`; Normtext und Hash stehen nie in der Operationsdatei.
 Normtexte holen: Ziele als `[{"source": "…", "ref": "…"}]` in `content/daily/ziele.json`, dann
-`NODE_USE_ENV_PROXY=1 node tools/daily/norm-fetch.mjs content/daily/ziele.json content/daily/normen.json`
+`node tools/daily/norm-fetch.mjs content/daily/ziele.json content/daily/normen.json`
 (bis zu 20 Minuten Wiederholung je Quelle; für StVO, BKatV, AufenthG, FreizügG/EU und LuftVO ersatzweise
 rechtsinformationen.bund.de).
 
@@ -62,32 +71,48 @@ rechtsinformationen.bund.de).
 Prüft alle Normen mit `source` `gii:*` und Karte. gesetze-im-internet.de ist unzuverlässig (30–50 % der
 Abrufe gelingen); das Skript wiederholt je Quelle bis zu 20 Minuten.
 
-1. `NODE_USE_ENV_PROXY=1 node tools/daily/federal-check.mjs prepare`
+1. `node tools/daily/federal-check.mjs prepare`
 2. `content/daily/bund/start.sql` lesen und ausführen. Es schließt einen liegen gebliebenen Bundeslauf als
-   Fehler, ruft `start_federal_check()` auf und liefert `{run_id, targets, md5}`.
-3. Dieses Ergebnisobjekt (nur das Objekt mit `run_id`, `targets`, `md5`) unverändert als
-   `content/daily/bund/targets.json` speichern. Das ist die einzige Abschrift; die Prüfsumme sichert sie.
-   Meldet Schritt 4 „Prüfsumme passt nicht“: Ergebnis erneut speichern, nicht von Hand korrigieren.
-4. `NODE_USE_ENV_PROXY=1 node tools/daily/federal-check.mjs phase1` (kann bis etwa 25 Minuten dauern; mit
-   ausreichendem Timeout bzw. im Hintergrund starten und abwarten).
+   Fehler (`finished_at = started_at`, der 36-Stunden-Alarm bleibt also bestehen), ruft
+   `start_federal_check()` auf und liefert eine Zeile mit der Spalte `result`.
+3. `content/daily/bund/targets.json` mit dem Write-Werkzeug schreiben. Inhalt ist **genau der Wert der
+   Spalte `result`**: das JSON-Objekt `{"run_id": …, "targets": [[…], …], "md5": "…"}`, das `execute_sql`
+   innerhalb der Markierungen `<untrusted-data-…>` liefert, also ohne die umgebende Liste `[{"result": …}]`,
+   ohne die Markierungen und ohne den Hinweistext davor und danach. Nichts kürzen, umformatieren oder ergänzen.
+   Das ist die einzige Abschrift; die Prüfsumme sichert sie.
+4. `node tools/daily/federal-check.mjs phase1` (kann bis etwa 25 Minuten dauern; mit ausreichendem Timeout
+   bzw. im Hintergrund starten und abwarten). Meldet es gleich zu Beginn einen Fehler zu `targets.json`
+   (Prüfsumme passt nicht, Format, kein gültiges JSON): Schritt 3
+   aus demselben Ergebnis wiederholen und Phase 1 erneut starten, **höchstens zweimal**. Scheitert es dann
+   noch: abbrechen, kein `phase1.sql`, kein `finalize.sql`; weiter mit Schritt 1 und in der Bilanz
+   (`summary`) „Bundesprüfung abgebrochen: Zielliste nicht lesbar übertragen“ vermerken. Der offene Lauf
+   wird beim nächsten `start.sql` als Fehler geschlossen.
 5. `content/daily/bund/phase1.sql` lesen und ausführen. Es enthält keine Normtexte, nur Nummern und
    Hash-Präfixe; die Datenbank vergleicht selbst. Prüfe im Ergebnis: `md5_ok` true, `unmatched` und
    `not_in_file` leer.
-6. Ist `need_text` nicht leer: `NODE_USE_ENV_PROXY=1 node tools/daily/federal-check.mjs phase2 <Nummern aus need_text>`,
+6. **Notbremse** (`brake` true): Die Datenbank hat gezählt, dass mehr als 10 Normen (oder mehr als 10 % der
+   gemeldeten) geändert wären (`brake_changed` von `brake_reported`). Dann ist `need_text` leer und es gibt
+   **keine Phase 2**. Direkt weiter mit 7: finalize setzt alle betroffenen Normen auf ungeprüft
+   (`Notbremse`), blendet nichts aus und nennt die Zahl im Fehlertext des Laufs.
+   **Sonst**, wenn `need_text` nicht leer ist: `node tools/daily/federal-check.mjs phase2 <Nummern aus need_text>`,
    dann `content/daily/bund/phase2.sql` lesen und ausführen (Texte nur für diese Normen; die Datenbank prüft
-   den Hash). `still_without_text` muss 0 sein, `invalid_hash` leer; sonst `phase2.sql` erneut unverändert
-   übergeben. Bei mehr als 10 Nummern gehen nur 11 Texte mit: Die Notbremse greift dann ohnehin.
+   den Hash). Erwartet: `invalid_hash` leer und `still_without_text` 0. Sonst `phase2.sql` einmal erneut
+   unverändert übergeben; bleibt es dabei, trotzdem weiter mit 7 (Normen ohne Text wertet finalize als
+   ungeprüft, nicht als geändert) und in der Bilanz vermerken.
 7. `content/daily/bund/finalize.sql` lesen und ausführen (`finalize_norm_check` für den offenen Bundeslauf).
-   Ergebnis notieren (ok/changed/unchecked, Notbremse).
+   Ergebnis notieren (ok/changed/unchecked; bei `failed` und Fehlertext `Notbremse: …` die Zahl). Nach einer
+   Notbremse nichts weiter an der Bundesprüfung tun: Die Normen erscheinen in Schritt 3 mit
+   `check_error = 'Notbremse'`.
 
-Bricht etwas ab, bevor `finalize.sql` lief: neu ab 2. beginnen. Nie `finalize.sql` ohne Phase 1 ausführen
-(alle Bundesnormen würden „kein Ergebnis“ und zählen ungeprüft). Fehlt eine Norm bei gesetze-im-internet.de,
-meldet Phase 1 sie als `missing`: finalize setzt sie auf `pending_hash = 'weggefallen'` und blendet ihre
-Karten aus. Die Ersatzquelle kann einen Wegfall nie belegen (dort fehlend = ungeprüft).
+Bricht etwas ab, bevor `finalize.sql` lief: höchstens einmal neu ab 1. beginnen, sonst in der Bilanz
+vermerken. Nie `finalize.sql` ohne Phase 1 ausführen (alle Bundesnormen würden „kein Ergebnis“ und zählen
+ungeprüft). Fehlt eine Norm bei gesetze-im-internet.de, meldet Phase 1 sie als `missing`: finalize setzt sie
+auf `pending_hash = 'weggefallen'` und blendet ihre Karten aus. Die Ersatzquelle kann einen Wegfall nie
+belegen (dort fehlend = ungeprüft).
 
 ## Schritt 1: Arbeitsliste
 
-`NODE_USE_ENV_PROXY=1 node tools/daily/worklist.mjs`, dann `content/daily/worklist.sql` lesen und ausführen.
+`node tools/daily/worklist.mjs`, dann `content/daily/worklist.sql` lesen und ausführen.
 Ergebnis: `changedNorms`, `openReports`, `staleCandidates`, `newLaws`. Nach jeder Operationsdatei, die Karten
 oder Normen ändert, kannst du die Arbeitsliste erneut ausführen, um den Stand zu sehen.
 
@@ -144,8 +169,10 @@ Je Meldung die Karte gegen den Normtext prüfen (`norm_texts`; hat eine Norm `pe
 
 - **Meldung begründet:** Karte korrigieren (`card_update`), Zweitprüfung, dann
   `{"op": "resolve_report", "id": "…", "status": "fixed", "resolution": "<was korrigiert wurde>"}`.
-- **Meldung unbegründet:** Karte unverändert,
-  `{"op": "resolve_report", "id": "…", "status": "rejected", "resolution": "<Begründung mit Fundstelle>"}`.
+- **Meldung unbegründet:** Karte unverändert. **Vor dem Erledigen** prüft der unabhängige Subagent die Karte
+  gegen den Normtext und den Meldetext (`resolve_report` schaltet sie sonst ungeprüft frei). Bestätigt er
+  die Karte: `{"op": "resolve_report", "id": "…", "status": "rejected", "resolution": "<Begründung mit Fundstelle>"}`.
+  Beanstandet er sie: wie „Meldung begründet“ (korrigieren) oder „Nicht sicher entscheidbar“ (Vermerk).
 - **Nicht sicher entscheidbar:** `card_note` mit Begründung und Meldung mit `fixed` und Verweis auf den
   Vermerk erledigen („Vermerk gesetzt: …“).
 - Freischalten wie in `src/admin/Reports.tsx`: `resolve_report` schaltet eine Karte nur aus `hidden_report`
@@ -159,13 +186,14 @@ Je Meldung die Karte gegen den Normtext prüfen (`norm_texts`; hat eine Norm `pe
 - Sonst Karten nach den Regeln aus Teil 2 (`docs/superpowers/specs/2026-12-20-lernapp-teil2-karten-design.md`,
   Abschnitte Entscheidungen/Kartenmix und Prüfung): 20–30 Karten, etwa ein Drittel Fallkarten (PAG/StPO mehr),
   Streifenpraxis, Fundstelle in `norm_ref`, **kein „Stand“, kein Datum**.
-- Normtexte mit `NODE_USE_ENV_PROXY=1 node tools/content/fetch-norms.mjs <Gesetz> "<Fundstelle>" …` holen
+- Normtexte mit `node tools/content/fetch-norms.mjs <Gesetz> "<Fundstelle>" …` holen
   (schreibt `content/<datei>.norms.json`). Jede Norm braucht `source`; ohne Angabe gilt die Quelle des
   Gesetzes. Im Tatbestandskatalog muss jede Nicht-TBNR-Norm `source` angeben.
 - Karten in `content/<datei>.json` schreiben, Zweitprüfung aller Karten gegen die Normtexte, dann
-  `NODE_USE_ENV_PROXY=1 node tools/content/check-cards.mjs <datei>` (prüft mit `validateLawFile`, schreibt
+  `node tools/content/check-cards.mjs <datei>` (prüft mit `validateLawFile`, schreibt
   `content/<datei>.load.sql` mit `buildLoadSql`). Datei lesen und unverändert ausführen. Nur für ein Gesetz
-  **ohne Karten** (das Lade-SQL ersetzt die Karten des Gesetzes).
+  **ohne Karten**: Das Lade-SQL bricht mit „Ladesperre“ ab, wenn das Gesetz schon echte Karten hat (dann
+  nichts geändert; nicht umgehen, kein `--rebuild`, in der Bilanz vermerken).
 
 ## Schritt 7: Bilanz
 
@@ -178,5 +206,6 @@ Gesetze), `summary` (kurz: Bundesprüfung, was geändert wurde, was offen bleibt
 - Nur amtliche Quellen. Werte (TBNR, Euro, Punkte, Fahrverbot) nie aus dem Gedächtnis.
 - Nie committen oder pushen. Edge Function nie ändern oder deployen.
 - SQL nur aus Dateien, unverändert übergeben.
-- Arbeitsdateien nur in `content/` oder im Scratch-Verzeichnis.
+- Arbeitsdateien nur in `content/`.
+- Befehle nur in den festen Formen (`npm ci`, `node tools/daily/…`, `node tools/content/…`), kein `node -e`.
 - Nur Projekt `ncxluhrsnjvjgcbgijzr`.

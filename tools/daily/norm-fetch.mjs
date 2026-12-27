@@ -5,12 +5,12 @@
 // ziele.json: [{"source": "bayern:BayPAG", "ref": "Art. 13 PAG"}, …]
 // Ausgabe: {fetched_at, norms: [{source, ref, via, source_url, text, text_hash}], errors: [{source, ref, missing, error}]}
 // Je Quelle bis zu 20 Minuten Wiederholungen, für fünf Bundesgesetze Ersatzquelle rechtsinformationen.bund.de.
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { NormMissingError } from '../content/sources.mjs'
 import { fetchSourceWithRetry } from './fetch.mjs'
+import { contentPath, reexecWithProxy } from './cli.mjs'
 
 /** @param {Array<{source: string, ref: string}>} targets */
 export async function fetchTargets(targets, opts = {}) {
@@ -35,13 +35,7 @@ export async function fetchTargets(targets, opts = {}) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  if ((process.env.HTTPS_PROXY || process.env.https_proxy) && process.env.NODE_USE_ENV_PROXY !== '1') {
-    const r = spawnSync(process.execPath, [...process.execArgv, '--disable-warning=UNDICI-EHPA', ...process.argv.slice(1)], {
-      stdio: 'inherit',
-      env: { ...process.env, NODE_USE_ENV_PROXY: '1' },
-    })
-    process.exit(r.status ?? 1)
-  }
+  reexecWithProxy()
   const args = process.argv.slice(2)
   const di = args.indexOf('--deadline-min')
   const deadlineMin = di >= 0 ? Number(args.splice(di, 2)[1]) : 20
@@ -51,13 +45,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
     process.exit(2)
   }
   try {
+    contentPath(output)
     const targets = JSON.parse(readFileSync(input, 'utf8'))
     const result = await fetchTargets(Array.isArray(targets) ? targets : targets.targets, {
       deadlineMs: deadlineMin * 60_000,
       log: (m) => console.error(m),
     })
-    mkdirSync(dirname(resolve(output)), { recursive: true })
-    writeFileSync(output, JSON.stringify(result, null, 1))
+    const out = contentPath(output)
+    mkdirSync(dirname(out), { recursive: true })
+    writeFileSync(out, JSON.stringify(result, null, 1))
     for (const n of result.norms) console.log(`${n.source} ${n.ref}: ${n.text.length} Zeichen, sha256 ${n.text_hash.slice(0, 12)}… (${n.via})`)
     for (const e of result.errors) console.log(`${e.source} ${e.ref}: ${e.missing ? 'FEHLT' : 'NICHT ERREICHBAR'} – ${e.error}`)
     console.log(`→ ${output}`)

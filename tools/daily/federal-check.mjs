@@ -15,7 +15,6 @@
 // Nummer und Hash-Präfix; die Datenbank vergleicht selbst mit text_hash. Phase 2 schickt Text und vollen Hash nur
 // für abweichende Normen, die Datenbank prüft sha256(Text) = Hash. Die einzige Abschrift ist die Zielliste
 // (Quelle, Fundstelle); sie ist durch eine md5-Prüfsumme der Datenbank gesichert, jede Abweichung bricht ab.
-import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -23,12 +22,20 @@ import { fileURLToPath } from 'node:url'
 import { classifySourceBatch } from '../../supabase/functions/_shared/norms/classify.mjs'
 import { pickTag } from '../content/cards.mjs'
 import { fetchSourceWithRetry } from './fetch.mjs'
+import { contentPath, reexecWithProxy } from './cli.mjs'
 
 export const DEFAULT_DIR = fileURLToPath(new URL('../../content/daily/bund/', import.meta.url))
 /** Hash-Präfix in Phase 1 (64 Bit): eine zufällige Übereinstimmung eines geänderten Texts ist ausgeschlossen. */
 const PREFIX = 16
-/** Mehr als 10 geänderte Normen lösen in finalize_norm_check immer die Notbremse aus; dafür genügen 11 Texte. */
-export const BRAKE_TEXTS = 11
+/**
+ * Platzhalter-Text für geänderte Normen, wenn Phase 1 die Notbremse vorhersagt. finalize_norm_check zählt eine
+ * Ergebniszeile nur mit Text als `changed`; mit dem Platzhalter zählt sie, die Notbremse greift, und finalize
+ * verwirft Text und Hash (unchecked, Fehlertext `Notbremse`). Der Platzhalter-Hash ist das 16-stellige Präfix,
+ * also nie ein gültiger sha256: finalize.sql bricht ab, falls er je in pending_hash landen würde.
+ */
+const BRAKE_PLACEHOLDER = ''
+/** finalize_norm_check: Notbremse bei mehr als 10 geänderten Normen oder mehr als 10 % der gemeldeten. */
+const BRAKE_MAX = 10
 const HASH = /^[0-9a-f]{64}$/
 const KINDS = new Set(['found', 'changed', 'unchecked'])
 
@@ -67,7 +74,7 @@ export function targetsSql() {
 
 /** Schließt liegen gebliebene Bundesläufe als Fehler, startet einen neuen Lauf, liefert Zielliste und Prüfsumme. */
 export function startSql() {
-  return `update public.check_runs set finished_at = now(), failed = true,
+  return `update public.check_runs set finished_at = started_at, failed = true,
        error = 'Abgebrochen: Bundeslauf nicht abgeschlossen, neuer Lauf gestartet'
  where scope = 'bund' and finished_at is null;
 with ${TARGETS}
@@ -87,6 +94,12 @@ begin
   if v_n <> 1 then raise exception 'Bundesprüfung: genau ein offener Lauf im Bereich bund erwartet, gefunden: %', v_n; end if;
   select id into v_run from public.check_runs where scope = 'bund' and finished_at is null;
   perform public.finalize_norm_check(v_run);
+  -- Sicherheitsnetz: Ein Notbremse-Platzhalter (kein 64-stelliger Hash) darf nie zur offenen Änderung werden.
+  if exists (select 1 from public.norms
+              where source like 'gii:%' and pending_hash is not null
+                and pending_hash <> 'weggefallen' and pending_hash !~ '^[0-9a-f]{64}$') then
+    raise exception 'Bundesprüfung: Notbremse-Platzhalter wäre als Normtext übernommen worden. Abbruch, nichts geändert.';
+  end if;
 end $fin$;
 select json_build_object(
   'run', (select row_to_json(r) from (select id, started_at, finished_at, ok, changed, unchecked, failed, error
@@ -190,6 +203,13 @@ function phase1Row(i) {
  * (geänderte Normen vorerst ohne Text: ohne Phase 2 wertet finalize sie als ungeprüft) und nennt in
  * `need_text` die Nummern, für die Phase 2 den Text liefern muss. Stimmt der neue Hash mit einer schon
  * offenen Änderung (pending_hash) überein, übernimmt die Datenbank deren Text selbst.
+ *
+ * Notbremse: Die Datenbank zählt in derselben Anweisung genau wie finalize_norm_check (0007b), wie viele
+ * Normen als geändert zählen würden (abweichender Hash, fehlende Norm außer erneut weggefallen, Rückkehr zum
+ * alten Text bei offener Änderung). Mehr als 10 oder mehr als 10 % der gemeldeten Normen: Geänderte Normen
+ * bekommen einen Platzhalter-Text statt eines echten, `need_text` bleibt leer, Phase 2 entfällt. finalize
+ * zählt dieselben Zeilen, bremst sicher, setzt alle betroffenen Normen auf unchecked/`Notbremse` und
+ * nennt die wahre Zahl im Fehlertext des Laufs.
  * @param {{dry?: boolean}} [opts]  dry: nur lesen, nichts schreiben.
  */
 export function phase1Sql(items, targetsMd5, { dry = false } = {}) {
@@ -201,14 +221,28 @@ export function phase1Sql(items, targetsMd5, { dry = false } = {}) {
     from d join tg on tg.idx = d.idx
     join public.norms n on n.source = tg.source and n.ref = tg.ref
    where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)
-), e as (
+), e0 as (
   select m.*,
          case when m.kind <> 'found' then m.kind when left(m.text_hash, ${PREFIX}) = m.hash then 'ok' else 'changed' end as status,
          case when m.kind = 'found' and left(m.text_hash, ${PREFIX}) <> m.hash and left(m.pending_hash, ${PREFIX}) = m.hash
-              then m.pending_text end as new_text,
+              then m.pending_text end as text0,
          case when m.kind = 'found' and left(m.text_hash, ${PREFIX}) <> m.hash
               then case when left(m.pending_hash, ${PREFIX}) = m.hash then m.pending_hash else m.hash end end as new_hash
     from m
+), brk as (
+  -- Zählung wie die Abschlussfunktion (0007b) je Normzeile: geändert = abweichender Hash, fehlende Norm
+  -- (außer erneut weggefallen) oder ok bei offener Änderung (Rückkehr zum alten Text).
+  select x.changed_n, x.reported_n, (x.changed_n > ${BRAKE_MAX} or x.changed_n * 10 > x.reported_n) as brake
+    from (select count(*) filter (where (status = 'changed' and kind = 'found')
+                                     or (kind = 'changed' and pending_hash is distinct from 'weggefallen')
+                                     or (status = 'ok' and pending_hash is not null)) as changed_n,
+                 count(*) as reported_n
+            from e0) x
+), e as (
+  select e0.*,
+         case when brk.brake and e0.status = 'changed' and e0.kind = 'found' and e0.text0 is null
+              then ${lit(BRAKE_PLACEHOLDER)} else e0.text0 end as new_text
+    from e0 cross join brk
 )`
   const summary = `  'targets', (select n from tgsum),
   'md5_ok', (select md5 from tgsum) = ${lit(targetsMd5)},
@@ -217,6 +251,9 @@ export function phase1Sql(items, targetsMd5, { dry = false } = {}) {
   'changed', (select count(distinct idx) from e where status = 'changed' and kind = 'found'),
   'missing', (select count(distinct idx) from e where kind = 'changed'),
   'unchecked', (select count(distinct idx) from e where kind = 'unchecked'),
+  'brake', (select brake from brk),
+  'brake_changed', (select changed_n from brk),
+  'brake_reported', (select reported_n from brk),
   'need_text', coalesce((select json_agg(distinct idx order by idx) from e
                           where status = 'changed' and kind = 'found' and new_text is null), '[]'::json),
   'unmatched', coalesce((select json_agg(d.idx order by d.idx) from d where not exists (select 1 from tg where tg.idx = d.idx)), '[]'::json),
@@ -269,13 +306,16 @@ ${summary}
 /**
  * Phase 2: Text und voller Hash nur für die Nummern aus need_text. Die Datenbank prüft sha256(Text) = Hash
  * und ergänzt nur Ergebniszeilen, die Phase 1 mit genau diesem Hash-Präfix als geändert ohne Text
- * geschrieben hat. Mehr als 10 Nummern: Die Notbremse greift ohnehin, es gehen nur 11 Texte mit.
+ * geschrieben hat. Mehr als 10 Nummern gibt es nicht: Dann hat Phase 1 die Notbremse gesetzt (need_text leer).
  */
 export function phase2Sql(items, indices, targetsMd5, { dry = false } = {}) {
   if (!/^[0-9a-f]{32}$/.test(targetsMd5)) throw new Error('Prüfsumme der Zielliste fehlt')
   const wanted = [...new Set(indices.map(Number))].sort((a, b) => a - b)
   if (wanted.length === 0) throw new Error('Keine Nummern angegeben')
-  const chosen = wanted.slice(0, wanted.length > 10 ? BRAKE_TEXTS : wanted.length).map((idx) => {
+  if (wanted.length > BRAKE_MAX) {
+    throw new Error(`${wanted.length} Nummern: Bei mehr als ${BRAKE_MAX} geänderten Normen setzt Phase 1 die Notbremse, Phase 2 entfällt.`)
+  }
+  const chosen = wanted.map((idx) => {
     const item = items.find((i) => i.idx === idx)
     if (!item) throw new Error(`Nummer ${idx} unbekannt`)
     if (item.status !== 'found' || typeof item.text !== 'string' || !HASH.test(item.hash ?? '')) {
@@ -332,7 +372,7 @@ function parseArgs(argv) {
   const args = { dir: DEFAULT_DIR, dry: false, deadlineMin: 20, rest: [] }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--dir') args.dir = resolve(argv[++i])
+    if (a === '--dir') args.dir = contentPath(argv[++i])
     else if (a === '--dry') args.dry = true
     else if (a === '--deadline-min') args.deadlineMin = Number(argv[++i])
     else args.rest.push(a)
@@ -341,14 +381,7 @@ function parseArgs(argv) {
 }
 
 async function main() {
-  // Nodes fetch nutzt HTTPS_PROXY nur mit NODE_USE_ENV_PROXY=1: einmal mit gesetzter Variable neu starten.
-  if ((process.env.HTTPS_PROXY || process.env.https_proxy) && process.env.NODE_USE_ENV_PROXY !== '1') {
-    const r = spawnSync(process.execPath, [...process.execArgv, '--disable-warning=UNDICI-EHPA', ...process.argv.slice(1)], {
-      stdio: 'inherit',
-      env: { ...process.env, NODE_USE_ENV_PROXY: '1' },
-    })
-    process.exit(r.status ?? 1)
-  }
+  reexecWithProxy()
   const [command, ...argv] = process.argv.slice(2)
   const args = parseArgs(argv)
   mkdirSync(args.dir, { recursive: true })
@@ -377,14 +410,13 @@ async function main() {
     )
     written('state.json')
     written(name)
-    console.log(`Nächster Schritt: ${name} ausführen. Ist need_text nicht leer: node tools/daily/federal-check.mjs phase2 ${args.dry ? '--dry ' : ''}<Nummern aus need_text>`)
+    console.log(`Nächster Schritt: ${name} ausführen. Bei brake true: keine Phase 2, direkt finalize.sql. Sonst, ist need_text nicht leer: node tools/daily/federal-check.mjs phase2 ${args.dry ? '--dry ' : ''}<Nummern aus need_text>`)
     return
   }
   if (command === 'phase2') {
     const state = JSON.parse(readFileSync(file('state.json'), 'utf8'))
     const indices = args.rest.flatMap((a) => a.split(/[\s,]+/)).filter(Boolean).map(Number)
     if (indices.length === 0 || indices.some((n) => !Number.isInteger(n))) throw new Error('Nummern aus need_text angeben, z. B. 3,17')
-    if (indices.length > 10) console.error(`${indices.length} geänderte Normen: Die Notbremse greift; es gehen nur ${BRAKE_TEXTS} Texte mit.`)
     const name = args.dry ? 'phase2-dry.sql' : 'phase2.sql'
     writeFileSync(file(name), phase2Sql(state.items, indices, state.md5, { dry: args.dry }))
     written(name)
