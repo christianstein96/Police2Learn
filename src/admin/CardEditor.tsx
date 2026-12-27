@@ -42,7 +42,11 @@ export default function CardEditor() {
       setMessage({ ok: false, text: 'Vorderseite, Rückseite und Fundstelle dürfen nicht leer sein.' });
       return;
     }
-    const { error } = await supabase.from('cards').update({ ...form, auto_fix_note: null }).eq('id', id);
+    const { error } = await supabase
+      .from('cards')
+      // Der Vermerk fällt nur beim Freischalten: ohne ihn gäbe die nächste Prüfung die Karte selbst frei.
+      .update(form.status === 'active' ? { ...form, auto_fix_note: null } : form)
+      .eq('id', id);
     setMessage(
       error
         ? { ok: false, text: 'Speichern fehlgeschlagen. Bitte erneut versuchen.' }

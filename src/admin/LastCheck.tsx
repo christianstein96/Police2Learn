@@ -6,6 +6,7 @@ import type { Card, CheckRun, CheckScope, ClaudeRun, Law, Norm } from '../lib/ty
 const HOUR = 3_600_000;
 const RUN_LIMIT = 36 * HOUR;
 const UNCHECKED_LIMIT = 3 * 24 * HOUR;
+const SEVEN_DAY_NOTE = 'Quelle seit 7 Tagen nicht prüfbar';
 const ALARM = { color: '#b00020', fontWeight: 700 };
 
 const SCOPES: { scope: CheckScope; label: string; alarm: string }[] = [
@@ -14,7 +15,7 @@ const SCOPES: { scope: CheckScope; label: string; alarm: string }[] = [
 ];
 
 type NormRow = Pick<Norm, 'id' | 'ref' | 'law_id' | 'source' | 'check_status' | 'unchecked_since' | 'stale'>;
-type NotedCard = Pick<Card, 'id' | 'front' | 'auto_fix_note'>;
+type NotedCard = Pick<Card, 'id' | 'law_id' | 'front' | 'auto_fix_note'>;
 type LawRow = Pick<Law, 'id' | 'short_name' | 'auto_fix_note'>;
 
 interface Data {
@@ -50,7 +51,7 @@ async function fetchData(now: Date): Promise<Data> {
       .limit(1),
     supabase.from('norms').select(NORM_COLUMNS).lt('unchecked_since', before),
     supabase.from('norms').select(NORM_COLUMNS).eq('stale', true),
-    supabase.from('cards').select('id, front, auto_fix_note').not('auto_fix_note', 'is', null),
+    supabase.from('cards').select('id, law_id, front, auto_fix_note').not('auto_fix_note', 'is', null),
     supabase.from('laws').select('id, short_name, auto_fix_note'),
   ]);
   const failed = [night, federal, claude, old, stale, cards, laws].find((r) => r.error);
@@ -121,6 +122,11 @@ export default function LastCheck({ now }: { now?: Date }) {
   else if (!data) body = <p>Laden …</p>;
   else {
     const lawName = new Map(data.laws.map((l) => [l.id, l.short_name]));
+    // Karten der 7-Tage-Regel kommen massenhaft: eine Zeile je Gesetz.
+    const overdueByLaw = new Map<string, number>();
+    for (const c of data.cards) {
+      if (c.auto_fix_note === SEVEN_DAY_NOTE) overdueByLaw.set(c.law_id, (overdueByLaw.get(c.law_id) ?? 0) + 1);
+    }
     const notedLaws = data.laws.filter((l) => l.auto_fix_note);
     body = (
       <>
@@ -157,7 +163,12 @@ export default function LastCheck({ now }: { now?: Date }) {
           <div>
             <h3>Karten mit Vermerk</h3>
             <ul>
-              {data.cards.map((c) => (
+              {[...overdueByLaw].map(([lawId, n]) => (
+                <li key={lawId}>
+                  {`${lawName.get(lawId) ?? 'unbekanntes Gesetz'}: ${count(n, 'Karte', 'Karten')} ausgeblendet – ${SEVEN_DAY_NOTE}`}
+                </li>
+              ))}
+              {data.cards.filter((c) => c.auto_fix_note !== SEVEN_DAY_NOTE).map((c) => (
                 <li key={c.id}>
                   <Link to={`/admin/karte/${c.id}`}>{c.front}</Link>: {c.auto_fix_note}
                 </li>

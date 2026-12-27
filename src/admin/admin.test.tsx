@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,7 @@ vi.mock('../lib/supabase', () => {
     const filters: [string, unknown][] = [];
     let patch: Row | null = null;
     let single = false;
+    let columns: string[] | null = null;
     const matches = (r: Row) =>
       filters.every(([c, v]) => {
         if (Array.isArray(v)) return v.includes(r[c]);
@@ -36,12 +37,18 @@ vi.mock('../lib/supabase', () => {
         return { data: null, error: null };
       }
       if (h.failSelectTable === table) return { data: null, error: new Error('fail') };
-      const rows = h.tables[table].filter(matches).map((r) => ({ ...r }));
+      // wie PostgREST: nur die angefragten Spalten
+      const rows = h.tables[table]
+        .filter(matches)
+        .map((r) => (columns ? Object.fromEntries(columns.map((c) => [c, r[c]])) : { ...r }));
       if (single) return { data: rows[0] ?? null, error: rows[0] ? null : new Error('none') };
       return { data: rows, error: null };
     };
     const b: Record<string, unknown> = {
-      select: () => b,
+      select: (cols?: string) => {
+        if (cols && cols !== '*') columns = cols.split(',').map((c) => c.trim());
+        return b;
+      },
       update: (p: Row) => { patch = p; return b; },
       eq: (c: string, v: unknown) => { filters.push([c, v]); return b; },
       in: (c: string, v: unknown[]) => { filters.push([c, v]); return b; },
@@ -113,15 +120,29 @@ describe('Admin', () => {
   it('shows the last check box on the start page only', async () => {
     renderAdmin();
     expect(await screen.findByRole('heading', { name: 'Letzte Prüfung' })).toBeInTheDocument();
+    cleanup();
+    renderAdmin('/admin/meldungen');
+    expect(await screen.findByText('Tippfehler')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Letzte Prüfung' })).not.toBeInTheDocument();
   });
 
-  it('clears the auto fix note when a card is saved', async () => {
+  it('clears the auto fix note when a card is saved as active', async () => {
+    h.tables.cards[0].auto_fix_note = 'konnte nicht automatisch korrigiert werden';
+    renderAdmin('/admin/karte/c1');
+    await userEvent.selectOptions(await screen.findByLabelText('Status'), 'active');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByText('Gespeichert.')).toBeInTheDocument();
+    expect(h.updates[0].patch).toHaveProperty('auto_fix_note', null);
+    expect(screen.queryByRole('heading', { name: 'Letzte Prüfung' })).not.toBeInTheDocument();
+  });
+
+  it.each(['hidden_law_change', 'hidden_report'])('keeps the auto fix note when a card is saved as %s', async (status) => {
+    h.tables.cards[0].status = status;
     h.tables.cards[0].auto_fix_note = 'konnte nicht automatisch korrigiert werden';
     renderAdmin('/admin/karte/c1');
     await userEvent.click(await screen.findByRole('button', { name: 'Speichern' }));
     expect(await screen.findByText('Gespeichert.')).toBeInTheDocument();
-    expect(h.updates[0].patch).toHaveProperty('auto_fix_note', null);
-    expect(screen.queryByRole('heading', { name: 'Letzte Prüfung' })).not.toBeInTheDocument();
+    expect(h.updates[0].patch).not.toHaveProperty('auto_fix_note');
   });
 
   it('shows an offline notice', async () => {

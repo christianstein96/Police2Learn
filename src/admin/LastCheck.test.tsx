@@ -191,6 +191,26 @@ describe('LastCheck', () => {
     expect(screen.getByText('GewO').closest('li')).toHaveTextContent('GewO: keine prüfbare amtliche Quelle');
   });
 
+  it('bundles cards hidden by the 7-day rule into one line per law', async () => {
+    const note = 'Quelle seit 7 Tagen nicht prüfbar';
+    h.tables.laws.push({ id: 'l2', short_name: 'StVO', auto_fix_note: null });
+    h.tables.cards = [
+      { id: 'c1', law_id: 'l1', front: 'Frage Eins', auto_fix_note: note },
+      { id: 'c2', law_id: 'l1', front: 'Frage Zwei', auto_fix_note: note },
+      { id: 'c3', law_id: 'l2', front: 'Frage Drei', auto_fix_note: note },
+      { id: 'c4', law_id: 'l2', front: 'Frage Vier', auto_fix_note: 'konnte nicht automatisch korrigiert werden' },
+    ];
+    view();
+    const list = await section('Karten mit Vermerk');
+    expect(within(list).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'PAG: 2 Karten ausgeblendet – Quelle seit 7 Tagen nicht prüfbar',
+      'StVO: 1 Karte ausgeblendet – Quelle seit 7 Tagen nicht prüfbar',
+      'Frage Vier: konnte nicht automatisch korrigiert werden',
+    ]);
+    expect(within(list).getByRole('link', { name: 'Frage Vier' })).toHaveAttribute('href', '/admin/karte/c4');
+    expect(within(list).getAllByRole('link')).toHaveLength(1);
+  });
+
   it('reports a load failure instead of claiming nothing ran', async () => {
     h.failSelectTable = 'check_runs';
     view();
