@@ -1,7 +1,30 @@
 {
   "permissions": {
     "allow": [
-      "mcp__Supabase"
+      "mcp__Supabase__execute_sql",
+      "Bash(npm ci)",
+      "Bash(node tools/daily/federal-check.mjs *)",
+      "Bash(node tools/daily/worklist.mjs *)",
+      "Bash(node tools/daily/sql.mjs *)",
+      "Bash(node tools/daily/norm-fetch.mjs *)",
+      "Bash(node tools/content/fetch-norms.mjs *)",
+      "Bash(node tools/content/check-cards.mjs *)",
+      "Bash(git status *)",
+      "Bash(git log *)",
+      "Edit(/content/**)"
+    ],
+    "deny": [
+      "Bash(git push *)",
+      "Bash(git commit *)",
+      "Bash(node -e *)",
+      "Bash(node --eval *)",
+      "Bash(node tools/content/check-cards.mjs *--rebuild*)",
+      "mcp__Supabase__deploy_edge_function",
+      "mcp__Supabase__apply_migration",
+      "Edit(/.claude/**)",
+      "Edit(/tools/**)",
+      "Edit(/supabase/**)",
+      "Edit(/src/**)"
     ]
   }
 }
