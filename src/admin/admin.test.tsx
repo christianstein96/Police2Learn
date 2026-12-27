@@ -21,7 +21,13 @@ vi.mock('../lib/supabase', () => {
     let patch: Row | null = null;
     let single = false;
     const matches = (r: Row) =>
-      filters.every(([c, v]) => (Array.isArray(v) ? v.includes(r[c]) : r[c] === v));
+      filters.every(([c, v]) => {
+        if (Array.isArray(v)) return v.includes(r[c]);
+        const op = v as { lt?: string; notNull?: boolean } | null;
+        if (op?.notNull) return r[c] != null;
+        if (op?.lt) return r[c] != null && String(r[c]) < op.lt;
+        return r[c] === v;
+      });
     const run = () => {
       if (patch) {
         h.updates.push({ table, patch, filters: [...filters] });
@@ -40,6 +46,9 @@ vi.mock('../lib/supabase', () => {
       eq: (c: string, v: unknown) => { filters.push([c, v]); return b; },
       in: (c: string, v: unknown[]) => { filters.push([c, v]); return b; },
       order: () => b,
+      lt: (c: string, v: string) => { filters.push([c, { lt: v }]); return b; },
+      not: (c: string) => { filters.push([c, { notNull: true }]); return b; },
+      limit: () => b,
       single: () => { single = true; return b; },
       then: (res: (v: unknown) => unknown, rej: (e: unknown) => unknown) =>
         Promise.resolve(run()).then(res, rej),
@@ -78,6 +87,10 @@ function seed(role = 'admin') {
       { id: 'r1', card_id: 'c1', user_id: 'u2', text: 'Tippfehler', status: 'open', resolution: null, seen_by_admin: false, created_at: '2026-12-01T10:00:00Z' },
       { id: 'r2', card_id: 'c1', user_id: 'u2', text: 'Alt', status: 'fixed', resolution: 'Korrigiert vom Claude', seen_by_admin: true, created_at: '2026-11-01T10:00:00Z' },
     ],
+    check_runs: [],
+    claude_runs: [],
+    norms: [],
+    laws: [],
   };
   h.failUpdate = false;
   h.failUpdateTable = '';
@@ -95,6 +108,20 @@ describe('Admin', () => {
     seed('learner');
     renderAdmin();
     expect(await screen.findByRole('heading', { name: 'Startseite' })).toBeInTheDocument();
+  });
+
+  it('shows the last check box on the start page only', async () => {
+    renderAdmin();
+    expect(await screen.findByRole('heading', { name: 'Letzte Prüfung' })).toBeInTheDocument();
+  });
+
+  it('clears the auto fix note when a card is saved', async () => {
+    h.tables.cards[0].auto_fix_note = 'konnte nicht automatisch korrigiert werden';
+    renderAdmin('/admin/karte/c1');
+    await userEvent.click(await screen.findByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByText('Gespeichert.')).toBeInTheDocument();
+    expect(h.updates[0].patch).toHaveProperty('auto_fix_note', null);
+    expect(screen.queryByRole('heading', { name: 'Letzte Prüfung' })).not.toBeInTheDocument();
   });
 
   it('shows an offline notice', async () => {

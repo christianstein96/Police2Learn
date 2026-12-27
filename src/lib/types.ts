@@ -8,3 +8,8 @@ export interface Review { client_id: string; card_id: string; known: boolean; re
 export type FormatChoice = 'wissen' | 'fall' | 'mix';
 export interface SessionConfig { lawIds: string[]; minutes: number; format: FormatChoice }
 export interface SessionResult { reviews: Review[]; startedAt: string; endedAt: string }
+export type CheckScope = 'nacht' | 'bund';
+export type CheckStatus = 'ok' | 'changed' | 'unchecked';
+export interface CheckRun { scope: CheckScope; finished_at: string | null; ok: number | null; changed: number | null; unchecked: number | null; failed: boolean; error: string | null }
+export interface ClaudeRun { ran_at: string; cards_fixed: number | null; cards_released: number | null; reports_unfounded: number | null; cards_noted: number | null; laws_built: number | null }
+export interface Norm { id: string; law_id: string; ref: string; source: string; check_status: CheckStatus | null; unchecked_since: string | null; stale: boolean }

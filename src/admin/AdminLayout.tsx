@@ -5,6 +5,7 @@ import Reports from './Reports';
 import CardEditor from './CardEditor';
 import Users from './Users';
 import Laws from './Laws';
+import LastCheck from './LastCheck';
 
 type State = 'loading' | 'admin' | 'forbidden' | 'error';
 
@@ -52,7 +53,15 @@ export default function AdminLayout() {
         <Link to="/admin/gesetze">Gesetze</Link> <Link to="/">Zurück zur Startseite</Link>
       </nav>
       <Routes>
-        <Route index element={<Reports />} />
+        <Route
+          index
+          element={
+            <>
+              <LastCheck />
+              <Reports />
+            </>
+          }
+        />
         <Route path="meldungen" element={<Reports />} />
         <Route path="karte/:id" element={<CardEditor />} />
         <Route path="nutzer" element={<Users />} />

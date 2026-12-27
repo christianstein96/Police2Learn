@@ -42,7 +42,7 @@ export default function CardEditor() {
       setMessage({ ok: false, text: 'Vorderseite, Rückseite und Fundstelle dürfen nicht leer sein.' });
       return;
     }
-    const { error } = await supabase.from('cards').update(form).eq('id', id);
+    const { error } = await supabase.from('cards').update({ ...form, auto_fix_note: null }).eq('id', id);
     setMessage(
       error
         ? { ok: false, text: 'Speichern fehlgeschlagen. Bitte erneut versuchen.' }
