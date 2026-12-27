@@ -1,5 +1,5 @@
 -- Tests für 0007_normabgleich, 0007a und 0007b (finalize_norm_check, apply_manual_check, take_over_norm,
--- start_federal_check).
+-- start_federal_check) sowie 0008 (run_norm_check).
 -- Ausführen per execute_sql als Ganzes. Alles läuft in einer Transaktion und wird zurückgerollt.
 -- Jede Abweichung bricht mit 'FAIL: …' ab. Erfolg = Ergebniszeile 'NORMABGLEICH OK (rolled back)'.
 --
@@ -25,6 +25,7 @@ declare
   lawb uuid; fb uuid; nb1 uuid; nb2 uuid; nb3 uuid; nb4 uuid; nb5 uuid; cb1 uuid; cb2 uuid; cb3 uuid; cb4 uuid; cb5 uuid;
   n18 uuid; n19 uuid; c18 uuid; c19 uuid;
   i int; n int; v text; b boolean; nid uuid;
+  qmax bigint; rid uuid;
   cr public.check_runs;
   nr public.norms;
 begin
@@ -685,6 +686,39 @@ begin
   exception when others then b := true;
   end;
   if not b then raise exception 'FAIL: finalize twice did not raise'; end if;
+
+  -- -------------------------------------------------------------------------
+  -- 0008 / M2: run_norm_check stellt je Quelle außer gii:* genau eine Anfrage in die pg_net-Warteschlange.
+  -- pg_net sendet erst nach dem Commit; mit dem Rollback geht nichts hinaus.
+  -- -------------------------------------------------------------------------
+  select coalesce(max(id), 0) into qmax from net.http_request_queue;
+  rid := public.run_norm_check();
+  if (select scope from public.check_runs where id = rid) is distinct from 'nacht' then raise exception 'FAIL M2: scope not nacht'; end if;
+  select count(*) into n from net.http_request_queue where id > qmax;
+  if n <> (select count(distinct x.source) from public.norms x
+            where x.source not like 'gii:%' and exists (select 1 from public.card_norms cn where cn.norm_id = x.id)) then
+    raise exception 'FAIL M2: % requests queued', n; end if;
+  if n < 2 then raise exception 'FAIL M2: expected real and test sources, got % requests', n; end if;
+  if exists (
+    select x.source from public.norms x
+     where x.source not like 'gii:%' and exists (select 1 from public.card_norms cn where cn.norm_id = x.id)
+    except
+    select convert_from(q.body, 'UTF8')::jsonb ->> 'source' from net.http_request_queue q where q.id > qmax
+  ) then raise exception 'FAIL M2: a non-federal source was not queued'; end if;
+  if (select count(distinct convert_from(q.body, 'UTF8')::jsonb ->> 'source') from net.http_request_queue q where q.id > qmax) <> n then
+    raise exception 'FAIL M2: a source was queued twice'; end if;
+  if exists (select 1 from net.http_request_queue q where q.id > qmax
+              and convert_from(q.body, 'UTF8')::jsonb ->> 'source' like 'gii:%') then
+    raise exception 'FAIL M2: gii source queued'; end if;
+  if not exists (select 1 from public.norms x where x.source = 'gii:zzbund') then raise exception 'FAIL M2: precondition gii test norm'; end if;
+  if exists (select 1 from net.http_request_queue q where q.id > qmax and not (
+       q.method = 'POST'
+       and q.url = 'https://ncxluhrsnjvjgcbgijzr.supabase.co/functions/v1/norm-check'
+       and q.timeout_milliseconds = 150000
+       and convert_from(q.body, 'UTF8')::jsonb ->> 'mode' = 'run'
+       and convert_from(q.body, 'UTF8')::jsonb ->> 'run_id' = rid::text
+       and coalesce(q.headers ->> 'x-cron-secret', '') <> '')) then
+    raise exception 'FAIL M2: request with wrong method, url, timeout, mode, run_id or missing secret header'; end if;
 end $$;
 
 select 'NORMABGLEICH OK (rolled back)' as result;
