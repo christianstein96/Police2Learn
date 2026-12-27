@@ -19,11 +19,15 @@ beantwortet Rückfragen: Was nicht sicher geht, bekommt einen Vermerk (`auto_fix
   (falsche ID → Abbruch, nichts geändert).
 - **Karten** nur per `update … where id` (Operation `card_update`/`card_note`), nie löschen und neu anlegen.
   `card_norms` nur um die Differenz (`card_norms`). Einzige Ausnahme: Erstbefüllung eines Gesetzes ohne Karten.
-- **Befehle nur in diesen festen Formen** (genau so, vom Repository-Wurzelverzeichnis aus):
-  - `npm ci` (nur wenn `node_modules` fehlt, also in einer frischen Sitzung zuerst)
-  - `node tools/daily/<skript>.mjs …` (`federal-check`, `worklist`, `sql`, `norm-fetch`)
-  - `node tools/content/fetch-norms.mjs …` und `node tools/content/check-cards.mjs <datei>` (nur Schritt 6)
-  - `git status` / `git log` (nur lesen)
+- **Befehle nur in diesen festen Formen** (genau so, vom Repository-Wurzelverzeichnis aus, immer mit den
+  angegebenen Argumenten; ein Befehl ohne Argument ist nicht freigegeben):
+  - `npm ci` – in jeder Sitzung **einmal ganz am Anfang**, vor allem anderen, ohne vorher zu prüfen, ob
+    `node_modules` existiert (kein `ls`)
+  - `node tools/daily/<skript>.mjs <argumente>` (`federal-check`, `worklist`, `sql`, `norm-fetch`; genau
+    wie in den Schritten unten)
+  - `node tools/content/fetch-norms.mjs <Gesetz> "<Fundstelle>" …` und
+    `node tools/content/check-cards.mjs <datei>` (nur Schritt 6)
+  - `git status --short` und `git log --oneline -5` (nur lesen)
 
   Keine Umgebungsvariable davor (die Skripte setzen `NODE_USE_ENV_PROXY=1` selbst), kein `node -e`, kein
   `npx`, kein `cd`, keine Verkettung mit `&&`, `;` oder `|`, keine Umleitung. Andere Befehle sind nicht
@@ -80,8 +84,11 @@ Abrufe gelingen); das Skript wiederholt je Quelle bis zu 20 Minuten.
    innerhalb der Markierungen `<untrusted-data-…>` liefert, also ohne die umgebende Liste `[{"result": …}]`,
    ohne die Markierungen und ohne den Hinweistext davor und danach. Nichts kürzen, umformatieren oder ergänzen.
    Das ist die einzige Abschrift; die Prüfsumme sichert sie.
-4. `node tools/daily/federal-check.mjs phase1` (kann bis etwa 25 Minuten dauern; mit ausreichendem Timeout
-   bzw. im Hintergrund starten und abwarten). Meldet es gleich zu Beginn einen Fehler zu `targets.json`
+4. `node tools/daily/federal-check.mjs phase1` **im Hintergrund starten**: Bash-Werkzeug mit
+   `run_in_background: true` (Timeout im Hintergrund z. B. 3 600 000 ms). Der Lauf dauert im ungünstigsten
+   Fall etwa 25 Minuten (20 Minuten Wiederholung je Quelle, dazu die Ersatzquelle). Nicht mit `sleep` oder
+   wiederholten Abfragen warten: Das Werkzeug meldet sich von selbst, sobald der Befehl endet. Bis dahin
+   nichts anderes an der Bundesprüfung tun; danach die Ausgabe lesen. Meldet es gleich zu Beginn einen Fehler zu `targets.json`
    (Prüfsumme passt nicht, Format, kein gültiges JSON): Schritt 3
    aus demselben Ergebnis wiederholen und Phase 1 erneut starten, **höchstens zweimal**. Scheitert es dann
    noch: abbrechen, kein `phase1.sql`, kein `finalize.sql`; weiter mit Schritt 1 und in der Bilanz
@@ -89,7 +96,10 @@ Abrufe gelingen); das Skript wiederholt je Quelle bis zu 20 Minuten.
    wird beim nächsten `start.sql` als Fehler geschlossen.
 5. `content/daily/bund/phase1.sql` lesen und ausführen. Es enthält keine Normtexte, nur Nummern und
    Hash-Präfixe; die Datenbank vergleicht selbst. Prüfe im Ergebnis: `md5_ok` true, `unmatched` und
-   `not_in_file` leer.
+   `not_in_file` leer. **Ist eines davon nicht erfüllt:** Bundesprüfung hier beenden – keine Phase 2, **kein
+   `finalize.sql`**, nichts von Hand schließen oder ändern. In der Bilanz (`summary`) vermerken
+   („Bundesprüfung abgebrochen: md5_ok/unmatched/not_in_file …“ mit den Werten) und weiter mit Schritt 1.
+   Den offenen Lauf schließt das nächste `start.sql` als Fehler.
 6. **Notbremse** (`brake` true): Die Datenbank hat gezählt, dass mehr als 10 Normen (oder mehr als 10 % der
    gemeldeten) geändert wären (`brake_changed` von `brake_reported`). Dann ist `need_text` leer und es gibt
    **keine Phase 2**. Direkt weiter mit 7: finalize setzt alle betroffenen Normen auf ungeprüft
@@ -112,7 +122,7 @@ belegen (dort fehlend = ungeprüft).
 
 ## Schritt 1: Arbeitsliste
 
-`node tools/daily/worklist.mjs`, dann `content/daily/worklist.sql` lesen und ausführen.
+`node tools/daily/worklist.mjs content/daily/worklist.sql`, dann `content/daily/worklist.sql` lesen und ausführen.
 Ergebnis: `changedNorms`, `openReports`, `staleCandidates`, `newLaws`. Nach jeder Operationsdatei, die Karten
 oder Normen ändert, kannst du die Arbeitsliste erneut ausführen, um den Stand zu sehen.
 
@@ -207,5 +217,7 @@ Gesetze), `summary` (kurz: Bundesprüfung, was geändert wurde, was offen bleibt
 - Nie committen oder pushen. Edge Function nie ändern oder deployen.
 - SQL nur aus Dateien, unverändert übergeben.
 - Arbeitsdateien nur in `content/`.
-- Befehle nur in den festen Formen (`npm ci`, `node tools/daily/…`, `node tools/content/…`), kein `node -e`.
+- `npm ci` einmal ganz am Anfang. Befehle nur in den festen Formen und immer mit Argumenten
+  (`node tools/daily/…`, `node tools/content/…`, `git status --short`, `git log --oneline -5`), kein `node -e`.
+- Phase 1 im Hintergrund (`run_in_background`), ohne `sleep`-Abfragen.
 - Nur Projekt `ncxluhrsnjvjgcbgijzr`.
