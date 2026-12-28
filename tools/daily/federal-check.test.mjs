@@ -104,14 +104,20 @@ describe('SQL der Bundespr\u00fcfung', () => {
   it('Notbremse: Phase 1 z\u00e4hlt wie finalize und gibt ge\u00e4nderten Normen statt Text einen Platzhalter', () => {
     const sql = phase1Sql(items, MD5)
     // Z\u00e4hlung wie finalize_norm_check 0007b: abweichend, fehlend (au\u00dfer erneut weggefallen), Rückkehr bei offener \u00c4nderung
-    expect(sql).toContain("(status = 'changed' and kind = 'found')")
+    expect(sql).toContain("(status = 'changed' and kind = 'found' and text0 is null)")
     expect(sql).toContain("(kind = 'changed' and pending_hash is distinct from 'weggefallen')")
-    expect(sql).toContain("(status = 'ok' and pending_hash is not null)")
+    expect(sql).toContain("(status = 'ok' and pending_hash is not null and pending_hash <> text_hash)")
     expect(sql).toContain('(x.changed_n > 10 or x.changed_n * 10 > x.reported_n) as brake')
     expect(sql).toMatch(/case when brk\.brake and e0\.status = 'changed' and e0\.kind = 'found' and e0\.text0 is null\s+then '' else e0\.text0 end as new_text/)
     // need_text nur f\u00fcr Zeilen ohne Text: im Bremsfall leer
     expect(sql).toMatch(/where status = 'changed' and kind = 'found' and new_text is null/)
     expect(sql).toContain("'brake', (select brake from brk)")
+  })
+  it('M3: Wiederholung einer offenen Änderung zählt nicht für die Notbremse (wie finalize 0010)', () => {
+    const sql = phase1Sql(items, MD5)
+    // abweichender Hash gleich pending_hash → text0 gesetzt → nicht gezählt; Rückkehr bei pending_hash = text_hash ebenso
+    expect(sql).toMatch(/kind = 'found' and text0 is null\)/)
+    expect(sql).toMatch(/pending_hash <> text_hash\)/)
   })
   it('Abschluss bricht ab, wenn ein Platzhalter je in pending_hash l\u00e4nde', () => {
     expect(finalizeSql()).toMatch(/pending_hash !~ '\^\[0-9a-f\]\{64\}\$'\) then\s+raise exception/)

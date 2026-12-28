@@ -1,8 +1,14 @@
 import { hashNormText } from './norm-text.mjs'
-import { sourceForLaw } from './sources.mjs'
+import { SOURCES, sourceForLaw } from './sources.mjs'
 
 /** Quellkennung wie in norms.source (siehe sourceForLaw). */
 export const SOURCE_ID = /^(kba|(gii|bayern|eu):[\w.-]+)$/
+
+/**
+ * Quelle eines vom Admin angelegten Gesetzes (nicht in LAWS/SOURCES): gesetze-im-internet.de, gesetze-bayern.de
+ * oder EUR-Lex. Der KBA-Katalog gehört nur zum Tatbestandskatalog.
+ */
+export const NEW_LAW_SOURCE = /^(gii|bayern|eu):[\w.-]+$/
 
 /** Die 15 short_names aus supabase/seed_katalog.sql. */
 export const LAWS = [
@@ -13,6 +19,7 @@ export const LAWS = [
 const EINGRIFFSRECHT = new Set(['PAG', 'StPO'])
 const PLACEHOLDER_FRONT = 'Testkarte – wird ersetzt'
 const LOAD_LOCK_MESSAGE = 'Ladesperre: Gesetz hat bereits Karten, Laden nur für Gesetze ohne Karten: '
+const NORM_EXISTS_MESSAGE = 'Norm existiert mit anderem Text oder anderer Quelle: Änderungen nur über apply_manual_check'
 const isText = (v) => typeof v === 'string' && v.trim() !== ''
 
 /** Erlaubter Fallanteil (0..1) je Gesetz: [min, max]. */
@@ -22,12 +29,55 @@ function fallRange(law) {
   return [0.25, 0.4]
 }
 
+/**
+ * Quelle eines Gesetzes für fetch-norms.mjs und die Kartendatei: bekannte Gesetze aus SOURCES (eine angegebene
+ * Quelle muss passen), neue Gesetze (vom Admin angelegt) nur mit angegebener Quelle gii:…, bayern:… oder eu:….
+ * @param {string} law  short_name
+ * @param {string} [source]  z. B. 'gii:waffg_2002' (bei fetch-norms.mjs `--source`)
+ */
+export function resolveLawSource(law, source) {
+  if (SOURCES[law]) {
+    const known = sourceForLaw(law)
+    if (source !== undefined && source !== known) throw new Error(`Quelle „${source}“ passt nicht zu ${law} (${known})`)
+    return known
+  }
+  if (typeof source !== 'string' || !NEW_LAW_SOURCE.test(source)) {
+    throw new Error(`Gesetz „${law}“ ist nicht fest hinterlegt: amtliche Quelle mit --source angeben (gii:<kürzel>, bayern:<dokument> oder eu:<celex>)`)
+  }
+  return source
+}
+
+/**
+ * Führt eine Kartendatei ohne eigene Normen mit der Datei von fetch-norms.mjs zusammen ({law, source, norms}),
+ * damit kein Normtext abgetippt wird. Übernommen werden nur die Normen, auf die eine Karte verweist.
+ * Hat die Kartendatei eigene Normen, bleibt sie unverändert.
+ */
+export function mergeNormsFile(data, normsData) {
+  if (!data || typeof data !== 'object' || Array.isArray(data.norms)) return data
+  if (!normsData || !Array.isArray(normsData.norms)) throw new Error('Kartendatei ohne norms und keine Normdatei von fetch-norms.mjs')
+  if (normsData.law !== data.law) throw new Error(`Normdatei gehört zu „${normsData.law}“, nicht zu „${data.law}“`)
+  const used = new Set((data.cards ?? []).flatMap((c) => (Array.isArray(c?.norms) ? c.norms : [])))
+  const out = { ...data, norms: normsData.norms.filter((n) => used.has(n.ref)) }
+  if (out.source === undefined && normsData.source !== undefined) out.source = normsData.source
+  return out
+}
+
 /** Prüft eine Kartendatei. Liefert Fehlertexte; leer = gültig. */
 export function validateLawFile(data) {
   const errors = []
   if (!data || typeof data !== 'object') return ['Datei ist kein Objekt']
   const law = data.law
-  if (!LAWS.includes(law)) errors.push(`Unbekanntes Gesetz „${law}“`)
+  // Bekannte Gesetze haben eine feste Quelle; ein vom Admin angelegtes Gesetz (I1) braucht `source` in der Datei.
+  // Ob das Gesetz in public.laws steht, prüft das Lade-SQL.
+  const isNew = !LAWS.includes(law)
+  if (typeof law !== 'string' || law.trim() === '') errors.push('law fehlt')
+  else if (isNew || data.source !== undefined) {
+    try {
+      resolveLawSource(law, data.source)
+    } catch (err) {
+      errors.push(`source: ${err.message}`)
+    }
+  }
   const norms = Array.isArray(data.norms) ? data.norms : []
   const cards = Array.isArray(data.cards) ? data.cards : []
   if (!Array.isArray(data.norms)) errors.push('norms fehlt oder ist kein Array')
@@ -45,6 +95,8 @@ export function validateLawFile(data) {
     // Nur das Format; fehlt die Angabe im Tatbestandskatalog, bricht buildLoadBlock mit Hinweis ab.
     if (n?.source !== undefined && !(typeof n.source === 'string' && SOURCE_ID.test(n.source))) {
       errors.push(`${label}: source „${n.source}“ unlesbar (erwartet gii:…, bayern:…, eu:… oder kba)`)
+    } else if (isNew && n?.source !== undefined && !NEW_LAW_SOURCE.test(n.source)) {
+      errors.push(`${label}: source „${n.source}“ ist für ein neues Gesetz nicht erlaubt (nur gii:…, bayern:…, eu:…)`)
     }
     if (typeof n?.text !== 'string' || n.text.length < 40) {
       errors.push(`${label}: Text fehlt oder kürzer als 40 Zeichen`)
@@ -87,7 +139,7 @@ export function validateLawFile(data) {
     }
   })
 
-  if (cards.length > 0 && LAWS.includes(law)) {
+  if (cards.length > 0 && typeof law === 'string') {
     const share = falls / cards.length
     const [min, max] = fallRange(law)
     if (share < min - 1e-9 || share > max + 1e-9) {
@@ -118,9 +170,9 @@ export function pickTag(texts, prefix) {
 
 /**
  * Quelle einer Norm für norms.source (Spalte ist not null): angegebene `source`, sonst die Quelle des
- * Gesetzes. Der Tatbestandskatalog mischt Quellen: dort ohne Angabe nur „TBNR nnnnnn“ (→ kba).
+ * Gesetzes (bekannt aus SOURCES oder, bei einem neuen Gesetz, `source` der Datei). Der Tatbestandskatalog mischt Quellen: dort ohne Angabe nur „TBNR nnnnnn“ (→ kba).
  */
-export function normSource(law, norm) {
+export function normSource(law, norm, lawSource) {
   if (norm.source !== undefined) {
     if (typeof norm.source !== 'string' || !SOURCE_ID.test(norm.source)) throw new Error(`${norm.ref}: source „${norm.source}“ unlesbar`)
     return norm.source
@@ -129,7 +181,7 @@ export function normSource(law, norm) {
     if (/^TBNR \d{6}$/.test(String(norm.ref))) return 'kba'
     throw new Error(`${norm.ref}: im Tatbestandskatalog muss die Norm ihre source angeben (z. B. gii:stvo_2013)`)
   }
-  return sourceForLaw(law)
+  return resolveLawSource(law, lawSource)
 }
 
 /**
@@ -145,10 +197,11 @@ export function buildLoadBlock(data, { rebuild = false } = {}) {
   const cards = data.cards ?? []
   const texts = [
     data.law,
-    ...norms.flatMap((n) => [n.ref, normSource(data.law, n), n.source_url, n.text, n.text_hash]),
+    ...norms.flatMap((n) => [n.ref, normSource(data.law, n, data.source), n.source_url, n.text, n.text_hash]),
     ...cards.flatMap((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]),
     PLACEHOLDER_FRONT,
     LOAD_LOCK_MESSAGE + data.law,
+    NORM_EXISTS_MESSAGE,
   ].map(String)
   const t = pickTag(texts, 'c')
   const q = (s) => `${t}${s}${t}`
@@ -170,16 +223,20 @@ export function buildLoadBlock(data, { rebuild = false } = {}) {
     // Bewusster Neuaufbau (nur Admin, nie die tägliche Sitzung): alle Karten des Gesetzes ersetzen (card_norms per cascade)
     out.push(`  delete from public.cards where law_id = ${lawSel};`)
   }
-  // 2. Normen per Upsert
+  // 2. Normen: nur neue anlegen (M5). Eine bestehende Norm wird nie überschrieben; weicht ihr Text oder ihre
+  // Quelle ab, bricht das SQL ab (Textänderungen nur über apply_manual_check/take_over_norm).
   if (norms.length > 0) {
     out.push('  insert into public.norms (law_id, ref, source, source_url, text, text_hash, fetched_at) values')
     out.push(
       norms
-        .map((n) => `    (v_law, ${q(n.ref)}, ${q(normSource(data.law, n))}, ${q(n.source_url)}, ${q(n.text)}, ${q(n.text_hash)}, now())`)
+        .map((n) => `    (v_law, ${q(n.ref)}, ${q(normSource(data.law, n, data.source))}, ${q(n.source_url)}, ${q(n.text)}, ${q(n.text_hash)}, now())`)
         .join(',\n'),
     )
+    out.push('  on conflict (law_id, ref) do nothing;')
     out.push(
-      '  on conflict (law_id, ref) do update set text = excluded.text, text_hash = excluded.text_hash, source_url = excluded.source_url, fetched_at = now();',
+      `  if exists (select 1 from (values ${norms.map((n) => `(${q(n.ref)}, ${q(n.text_hash)}, ${q(normSource(data.law, n, data.source))})`).join(', ')}) v(ref, h, s)`,
+      '             join public.norms n on n.law_id = v_law and n.ref = v.ref',
+      `            where n.text_hash <> v.h or n.source <> v.s) then raise exception ${q(NORM_EXISTS_MESSAGE)}; end if;`,
     )
   }
   // 3. + 4. Karten und Verknüpfungen
@@ -191,6 +248,8 @@ export function buildLoadBlock(data, { rebuild = false } = {}) {
       `  insert into public.card_norms (card_id, norm_id) select v_card, id from public.norms where law_id = v_law and ref = any (array[${c.norms.map(q).join(', ')}]::text[]);`,
     )
   }
+  // 5. Gesetz sichtbar machen (vom Admin angelegte Gesetze stehen auf pending_generation)
+  out.push("  update public.laws set status = 'active' where id = v_law;")
   out.push('end;')
   return out.join('\n')
 }

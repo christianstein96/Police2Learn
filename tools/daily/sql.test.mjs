@@ -71,6 +71,15 @@ describe('cardUpdateSql', () => {
   it('\u00e4ndert den Status nie', () => {
     expect(cardUpdateSql(card())).not.toMatch(/status/)
   })
+  it('R16: Vermerk \u201eVom Admin ausgeblendet\u201c l\u00e4sst sich nicht \u00e4ndern oder l\u00f6schen', () => {
+    const guard = /perform 1 from public\.cards where id = '[0-9a-f-]+' and auto_fix_note = \$c\$Vom Admin ausgeblendet\$c\$;\s*if found then raise exception/
+    expect(cardUpdateSql(card({ auto_fix_note: null }))).toMatch(guard)
+    expect(cardUpdateSql(card({ auto_fix_note: 'Grund' }))).toMatch(guard)
+    expect(cardNoteSql(CARD, 'Grund')).toMatch(guard)
+    // ohne Vermerk-\u00c4nderung bleibt der Inhalt \u00e4nderbar
+    expect(cardUpdateSql(card())).not.toMatch(guard)
+    expect(cardUpdateSql(card({ auto_fix_note: null })).indexOf('if found')).toBeLessThan(cardUpdateSql(card({ auto_fix_note: null })).indexOf('update public.cards'))
+  })
 })
 
 describe('takeOverSql', () => {

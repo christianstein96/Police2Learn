@@ -204,9 +204,9 @@ function phase1Row(i) {
  * `need_text` die Nummern, für die Phase 2 den Text liefern muss. Stimmt der neue Hash mit einer schon
  * offenen Änderung (pending_hash) überein, übernimmt die Datenbank deren Text selbst.
  *
- * Notbremse: Die Datenbank zählt in derselben Anweisung genau wie finalize_norm_check (0007b), wie viele
- * Normen als geändert zählen würden (abweichender Hash, fehlende Norm außer erneut weggefallen, Rückkehr zum
- * alten Text bei offener Änderung). Mehr als 10 oder mehr als 10 % der gemeldeten Normen: Geänderte Normen
+ * Notbremse: Die Datenbank zählt in derselben Anweisung genau wie finalize_norm_check (0010), wie viele
+ * Normen als geändert zählen würden (abweichender Hash, fehlende Norm, Rückkehr zum alten Text bei offener
+ * Änderung; nicht, wenn das Ergebnis nur die schon offene Änderung wiederholt). Mehr als 10 oder mehr als 10 % der gemeldeten Normen: Geänderte Normen
  * bekommen einen Platzhalter-Text statt eines echten, `need_text` bleibt leer, Phase 2 entfällt. finalize
  * zählt dieselben Zeilen, bremst sicher, setzt alle betroffenen Normen auf unchecked/`Notbremse` und
  * nennt die wahre Zahl im Fehlertext des Laufs.
@@ -230,12 +230,14 @@ export function phase1Sql(items, targetsMd5, { dry = false } = {}) {
               then case when left(m.pending_hash, ${PREFIX}) = m.hash then m.pending_hash else m.hash end end as new_hash
     from m
 ), brk as (
-  -- Zählung wie die Abschlussfunktion (0007b) je Normzeile: geändert = abweichender Hash, fehlende Norm
-  -- (außer erneut weggefallen) oder ok bei offener Änderung (Rückkehr zum alten Text).
+  -- Zählung wie die Abschlussfunktion (0010) je Normzeile: geändert = abweichender Hash, fehlende Norm
+  -- oder ok bei offener Änderung (Rückkehr zum alten Text), jeweils nur, wenn das Ergebnis nicht bloß die schon
+  -- offene Änderung wiederholt (M3: neuer Hash = pending_hash, d. h. text0 gesetzt; erneut weggefallen;
+  -- Rückkehr bei pending_hash = text_hash).
   select x.changed_n, x.reported_n, (x.changed_n > ${BRAKE_MAX} or x.changed_n * 10 > x.reported_n) as brake
-    from (select count(*) filter (where (status = 'changed' and kind = 'found')
+    from (select count(*) filter (where (status = 'changed' and kind = 'found' and text0 is null)
                                      or (kind = 'changed' and pending_hash is distinct from 'weggefallen')
-                                     or (status = 'ok' and pending_hash is not null)) as changed_n,
+                                     or (status = 'ok' and pending_hash is not null and pending_hash <> text_hash)) as changed_n,
                  count(*) as reported_n
             from e0) x
 ), e as (

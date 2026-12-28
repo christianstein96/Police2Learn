@@ -3,6 +3,9 @@ import { Link, useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import type { Card, CardKind, CardStatus } from '../lib/types';
 
+/** Vermerk für vom Admin ausgeblendete Karten; Prüfung und tägliche Sitzung schalten sie nie frei (R16). */
+export const ADMIN_NOTE = 'Vom Admin ausgeblendet';
+
 type Form = Pick<Card, 'kind' | 'front' | 'back' | 'explanation' | 'norm_ref' | 'status'>;
 
 export default function CardEditor() {
@@ -44,8 +47,9 @@ export default function CardEditor() {
     }
     const { error } = await supabase
       .from('cards')
-      // Der Vermerk fällt nur beim Freischalten: ohne ihn gäbe die nächste Prüfung die Karte selbst frei.
-      .update(form.status === 'active' ? { ...form, auto_fix_note: null } : form)
+      // Freischalten löscht den Vermerk (R12). Ausblenden setzt den Vermerk des Admins (R16): Ohne ihn gäbe die
+      // nächste Prüfung bzw. die tägliche Sitzung die Karte selbst wieder frei.
+      .update({ ...form, auto_fix_note: form.status === 'active' ? null : ADMIN_NOTE })
       .eq('id', id);
     setMessage(
       error

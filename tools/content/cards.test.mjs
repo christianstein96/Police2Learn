@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { buildLoadBlock, buildLoadSql, validateLawFile } from './cards.mjs'
+import { buildLoadBlock, buildLoadSql, mergeNormsFile, resolveLawSource, validateLawFile } from './cards.mjs'
 import { hashNormText } from './norm-text.mjs'
 
 const TEXT = 'Wer eine fremde bewegliche Sache einem anderen wegnimmt, um sie sich rechtswidrig zuzueignen, wird bestraft.'
@@ -193,5 +193,76 @@ describe('Ladesperre', () => {
     const sql = buildLoadSql(make(), { rebuild: true })
     expect(sql).not.toContain('Ladesperre')
     expect(sql).toContain('delete from public.cards where law_id')
+  })
+})
+
+describe('I1: neues Gesetz (vom Admin angelegt, nicht in LAWS)', () => {
+  const neu = (patch = {}) => ({ ...make({ law: 'WaffG', normRef: '§ 1 WaffG' }), source: 'gii:waffg_2002', ...patch })
+  it('validateLawFile akzeptiert ein Gesetz außerhalb der Liste mit amtlicher Quelle', () => {
+    expect(validateLawFile(neu())).toEqual([])
+  })
+  it('validateLawFile verlangt für ein neues Gesetz eine Quelle (gii:, bayern:, eu:)', () => {
+    const d = neu()
+    delete d.source
+    expect(validateLawFile(d).join(' ')).toMatch(/source/)
+    expect(validateLawFile(neu({ source: 'kba' })).join(' ')).toMatch(/source/)
+    expect(validateLawFile(neu({ source: 'irgendwo' })).join(' ')).toMatch(/source/)
+  })
+  it('validateLawFile prüft den Fallanteil auch für neue Gesetze', () => {
+    expect(validateLawFile(neu({ ...make({ law: 'WaffG', falls: 2, normRef: '§ 1 WaffG' }), source: 'gii:waffg_2002' })).join(' ')).toMatch(/Fallanteil/)
+  })
+  it('validateLawFile meldet eine Norm mit fremder Quellart', () => {
+    const d = neu()
+    d.norms[0].source = 'kba'
+    expect(validateLawFile(d).join(' ')).toMatch(/source/)
+  })
+  it('validateLawFile: eine angegebene Quelle eines bekannten Gesetzes muss passen', () => {
+    expect(validateLawFile({ ...make(), source: 'gii:stgb' })).toEqual([])
+    expect(validateLawFile({ ...make(), source: 'gii:stpo' }).join(' ')).toMatch(/source/)
+  })
+  it('buildLoadBlock nimmt die Quelle des Gesetzes aus der Datei und setzt das Gesetz aktiv', () => {
+    const b = buildLoadBlock(neu())
+    expect(b).toContain('$c$gii:waffg_2002$c$')
+    expect(b).toContain("update public.laws set status = 'active' where id = v_law;")
+    expect(b.indexOf("set status = 'active'")).toBeGreaterThan(b.lastIndexOf('insert into public.card_norms'))
+    expect(b).toContain('Ladesperre')
+  })
+  it('buildLoadBlock ohne Quelle für ein neues Gesetz wirft', () => {
+    const d = neu()
+    delete d.source
+    expect(() => buildLoadBlock(d)).toThrow(/source/)
+  })
+  it('mergeNormsFile übernimmt Normen und Quelle aus der Datei von fetch-norms.mjs (ohne Abtippen)', () => {
+    const cards = neu()
+    const normsFile = { law: 'WaffG', source: 'gii:waffg_2002', norms: [...cards.norms, norm('§ 99 WaffG')] }
+    delete cards.norms
+    delete cards.source
+    const merged = mergeNormsFile(cards, normsFile)
+    expect(merged.source).toBe('gii:waffg_2002')
+    expect(merged.norms.map((n) => n.ref)).toEqual(['§ 1 WaffG']) // nur von Karten genutzte Normen
+    expect(validateLawFile(merged)).toEqual([])
+    expect(() => mergeNormsFile(cards, { ...normsFile, law: 'StGB' })).toThrow(/gehört/)
+  })
+  it('mergeNormsFile lässt eine Kartendatei mit eigenen Normen unverändert', () => {
+    const d = make()
+    expect(mergeNormsFile(d, null)).toBe(d)
+  })
+  it('resolveLawSource: bekannte Gesetze aus SOURCES, neue nur mit --source gii:/bayern:/eu:', () => {
+    expect(resolveLawSource('StGB')).toBe('gii:stgb')
+    expect(resolveLawSource('StGB', 'gii:stgb')).toBe('gii:stgb')
+    expect(() => resolveLawSource('StGB', 'gii:stpo')).toThrow(/Quelle/)
+    expect(resolveLawSource('WaffG', 'gii:waffg_2002')).toBe('gii:waffg_2002')
+    expect(resolveLawSource('BayKSG', 'bayern:BayKSG')).toBe('bayern:BayKSG')
+    expect(() => resolveLawSource('WaffG')).toThrow(/--source/)
+    expect(() => resolveLawSource('WaffG', 'kba')).toThrow(/--source/)
+  })
+})
+
+describe('M5: buildLoadBlock überschreibt keine bestehende Norm', () => {
+  it('Normen nur neu anlegen (on conflict do nothing) und Abweichung abbrechen', () => {
+    const b = buildLoadBlock(make())
+    expect(b).toContain('on conflict (law_id, ref) do nothing;')
+    expect(b).not.toMatch(/do update set/)
+    expect(b).toMatch(/n\.text_hash <> v\.h or n\.source <> v\.s\) then raise exception/)
   })
 })

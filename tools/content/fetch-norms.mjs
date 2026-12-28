@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// CLI: node tools/content/fetch-norms.mjs <law> "<ref>" ["<ref>" …]
-// Holt die amtlichen Normtexte und schreibt bzw. ergänzt content/<file>.norms.json als {law, norms:[…]}.
+// CLI: node tools/content/fetch-norms.mjs <law> [--source <quelle>] "<ref>" ["<ref>" …]
+// Holt die amtlichen Normtexte und schreibt bzw. ergänzt content/<file>.norms.json als {law, source, norms:[…]}.
+// Für ein vom Admin angelegtes Gesetz (nicht fest hinterlegt) ist --source Pflicht: gii:<kürzel>,
+// bayern:<dokument> oder eu:<celex>. Jede Norm erhält ihre Quelle (norms.source).
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -16,16 +18,23 @@ if ((process.env.HTTPS_PROXY || process.env.https_proxy) && process.env.NODE_USE
   process.exit(r.status ?? 1)
 }
 
-const { fetchNorm, lawFileName, SOURCES } = await import('./sources.mjs')
+const { fetchNorm, fetchNormBySource, lawFileName, SOURCES } = await import('./sources.mjs')
+const { resolveLawSource } = await import('./cards.mjs')
 
-const [law, ...refs] = process.argv.slice(2)
-if (!law || refs.length === 0) {
-  console.error('Aufruf: node tools/content/fetch-norms.mjs <law> "<ref>" ["<ref>" …]')
-  console.error(`Gesetze: ${Object.keys(SOURCES).join(', ')}`)
+const args = process.argv.slice(2)
+const si = args.indexOf('--source')
+const sourceArg = si >= 0 ? args.splice(si, 2)[1] : undefined
+const [law, ...refs] = args
+if (!law || refs.length === 0 || (si >= 0 && !sourceArg)) {
+  console.error('Aufruf: node tools/content/fetch-norms.mjs <law> [--source <quelle>] "<ref>" ["<ref>" …]')
+  console.error(`Fest hinterlegt: ${Object.keys(SOURCES).join(', ')}; andere Gesetze mit --source gii:…, bayern:… oder eu:…`)
   process.exit(2)
 }
-if (!SOURCES[law]) {
-  console.error(`Unbekanntes Gesetz „${law}“. Bekannt: ${Object.keys(SOURCES).join(', ')}`)
+let lawSource
+try {
+  lawSource = resolveLawSource(law, sourceArg)
+} catch (err) {
+  console.error(err.message)
   process.exit(2)
 }
 
@@ -33,16 +42,22 @@ const contentDir = fileURLToPath(new URL('../../content/', import.meta.url))
 const file = `${contentDir}${lawFileName(law)}.norms.json`
 mkdirSync(contentDir, { recursive: true })
 
-const data = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { law, norms: [] }
+const data = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { law, source: lawSource, norms: [] }
 if (data.law !== law) {
   console.error(`${file} gehört zu „${data.law}“, nicht zu „${law}“`)
   process.exit(2)
 }
+if (data.source !== undefined && data.source !== lawSource) {
+  console.error(`${file} hat die Quelle „${data.source}“, nicht „${lawSource}“`)
+  process.exit(2)
+}
+data.source = lawSource
 
 let failed = 0
 for (const ref of refs) {
   try {
-    const norm = await fetchNorm({ law, ref })
+    // Tatbestandskatalog: wie bisher über das Gesetz (KBA); sonst über die Quellkennung (auch neue Gesetze)
+    const norm = law === 'TBNR' ? await fetchNorm({ law, ref }) : { ...(await fetchNormBySource({ source: lawSource, ref })), source: lawSource }
     const i = data.norms.findIndex((n) => n.ref === ref)
     const previous = i >= 0 ? data.norms[i] : null
     if (i >= 0) data.norms[i] = norm

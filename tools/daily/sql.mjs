@@ -62,6 +62,17 @@ const wrapDo = (body) => {
 
 // ---------- Bausteine: jeweils plpgsql-Anweisungen (block) und eigenständiges SQL ----------
 
+/** Vermerk, den der Admin-Editor beim Ausblenden setzt (R16). Die Sitzung ändert oder löscht ihn nie. */
+export const ADMIN_NOTE = 'Vom Admin ausgeblendet'
+
+/** Bricht ab, wenn die Karte den Vermerk des Admins trägt (vor jeder Änderung des Vermerks). */
+function adminNoteGuard(cid, q) {
+  return [
+    `  perform 1 from public.cards where id = '${cid}' and auto_fix_note = ${q(ADMIN_NOTE)};`,
+    `  if found then raise exception 'Karte % ist vom Admin ausgeblendet: Vermerk bleibt, Karte bleibt ausgeblendet', '${cid}'; end if;`,
+  ]
+}
+
 function cardUpdateBlock({ id, front, back, explanation, norm_ref, ...rest }) {
   const cid = uuid(id, 'Karte id')
   text(front, 'front')
@@ -71,10 +82,11 @@ function cardUpdateBlock({ id, front, back, explanation, norm_ref, ...rest }) {
   const hasNote = Object.hasOwn(rest, 'auto_fix_note')
   const note = rest.auto_fix_note
   if (hasNote && note !== null) text(note, 'auto_fix_note')
-  const q = quoter([front, back, explanation, norm_ref, note])
+  const q = quoter([front, back, explanation, norm_ref, note, ADMIN_NOTE])
   const sets = [`front = ${q(front)}`, `back = ${q(back)}`, `explanation = ${q(explanation)}`, `norm_ref = ${q(norm_ref)}`]
   if (hasNote) sets.push(`auto_fix_note = ${note === null ? 'null' : q(note)}`)
   return [
+    ...(hasNote ? adminNoteGuard(cid, q) : []),
     `  update public.cards set ${sets.join(', ')}`,
     `   where id = '${cid}';`,
     '  get diagnostics v_n = row_count;',
@@ -90,8 +102,9 @@ export function cardUpdateSql(card) {
 function cardNoteBlock(id, note) {
   const cid = uuid(id, 'Karte id')
   text(note, 'auto_fix_note')
-  const q = quoter([note])
+  const q = quoter([note, ADMIN_NOTE])
   return [
+    ...adminNoteGuard(cid, q),
     `  update public.cards set auto_fix_note = ${q(note)} where id = '${cid}';`,
     '  get diagnostics v_n = row_count;',
     `  if v_n <> 1 then raise exception 'Karte nicht gefunden: %', '${cid}'; end if;`,
@@ -278,13 +291,18 @@ function resultRow(nr, op, targetExpr, resultExpr) {
   return `  v_res := v_res || jsonb_build_array(jsonb_build_object('nr', ${nr}, 'op', '${op}', 'target', ${targetExpr}, 'result', ${resultExpr}));`
 }
 
-/** Name der transaktionslokalen Einstellung, über die der do-Block seine Ergebnisse an das folgende select gibt. */
+/**
+ * Name der Einstellung, über die der do-Block seine Ergebnisse an das folgende select gibt. set_config(…, false)
+ * gilt für die ganze Datenbanksitzung (nicht nur die Transaktion); der Block setzt sie zu Beginn auf '[]' und
+ * am Ende auf das Ergebnis, ein älterer Wert wird also nie gelesen.
+ */
 const RESULT_SETTING = 'daily.ops_result'
 
 /**
  * Baut aus einer Liste von Operationen einen atomaren do-Block (bricht eine ab, ändert sich nichts),
  * gefolgt von einem select der Ergebnisse (nr, op, target, result). Die Ergebnisse laufen über eine
- * transaktionslokale Einstellung, nicht über eine Tabelle: Das erzeugte SQL enthält keine Anweisung, die der
+ * Sitzungseinstellung (set_config mit is_local = false, gültig für die ganze Datenbanksitzung), nicht über eine
+ * Tabelle: Das erzeugte SQL enthält keine Anweisung, die der
  * Supabase-MCP-Server als destruktiv einstuft und bestätigen lassen will (kein truncate, delete, drop).
  * @param {Array<object>} ops
  * @param {{loadNorm?: (file: string, source: string, ref: string) => object}} [opts]
@@ -336,7 +354,8 @@ export function buildOpsSql(ops, { loadNorm = loadNormFromFile } = {}) {
   const body = [
     "declare v_n int; v_t text; v_r text; v_id uuid; v_h text; v_s text; v_res jsonb := '[]'::jsonb;",
     'begin',
-    // Ergebnis nur über set_config (kein Tabellen-Leeren). Bricht der Block ab, endet der ganze Aufruf mit Fehler.
+    // Ergebnis nur über set_config (sitzungsweit, kein Tabellen-Leeren); zuerst auf '[]' zurückgesetzt. Bricht der
+    // Block ab, endet der ganze Aufruf mit Fehler.
     `  perform set_config('${RESULT_SETTING}', '[]', false);`,
     ...blocks.map((b, i) => `  -- ${i + 1}: ${ops[i].op}\n${b}`),
     `  perform set_config('${RESULT_SETTING}', v_res::text, false);`,

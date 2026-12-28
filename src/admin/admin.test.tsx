@@ -96,7 +96,8 @@ function seed(role = 'admin') {
     ],
     check_runs: [],
     claude_runs: [],
-    norms: [],
+    norms: [{ id: 'n1', pending_hash: null, stale: false }],
+    card_norms: [{ card_id: 'c1', norm_id: 'n1' }],
     laws: [],
   };
   h.failUpdate = false;
@@ -136,13 +137,24 @@ describe('Admin', () => {
     expect(screen.queryByRole('heading', { name: 'Letzte Prüfung' })).not.toBeInTheDocument();
   });
 
-  it.each(['hidden_law_change', 'hidden_report'])('keeps the auto fix note when a card is saved as %s', async (status) => {
+  // R16: Ein vom Admin ausgeblendeter Speicherstand trägt den Vermerk, damit ihn weder die nächtliche Prüfung
+  // noch die tägliche Sitzung wieder freischaltet.
+  it.each(['hidden_law_change', 'hidden_report'])('sets the admin note when a card is saved as %s', async (status) => {
     h.tables.cards[0].status = status;
-    h.tables.cards[0].auto_fix_note = 'konnte nicht automatisch korrigiert werden';
     renderAdmin('/admin/karte/c1');
     await userEvent.click(await screen.findByRole('button', { name: 'Speichern' }));
     expect(await screen.findByText('Gespeichert.')).toBeInTheDocument();
-    expect(h.updates[0].patch).not.toHaveProperty('auto_fix_note');
+    expect(h.updates[0].patch).toHaveProperty('auto_fix_note', 'Vom Admin ausgeblendet');
+    expect(h.tables.cards[0].auto_fix_note).toBe('Vom Admin ausgeblendet');
+  });
+
+  it('sets the admin note when an active card is hidden', async () => {
+    h.tables.cards[0].status = 'active';
+    renderAdmin('/admin/karte/c1');
+    await userEvent.selectOptions(await screen.findByLabelText('Status'), 'hidden_law_change');
+    await userEvent.click(screen.getByRole('button', { name: 'Speichern' }));
+    expect(await screen.findByText('Gespeichert.')).toBeInTheDocument();
+    expect(h.tables.cards[0]).toMatchObject({ status: 'hidden_law_change', auto_fix_note: 'Vom Admin ausgeblendet' });
   });
 
   it('shows an offline notice', async () => {
@@ -219,6 +231,42 @@ describe('Admin', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Als erledigt markieren' }));
     await waitFor(() => expect(h.tables.reports[0].status).toBe('fixed'));
     expect(h.tables.cards[0].status).toBe('hidden_law_change');
+  });
+
+  async function markFirstFixed() {
+    renderAdmin('/admin/meldungen');
+    await screen.findByText('Tippfehler');
+    await userEvent.click(screen.getAllByRole('button', { name: 'Öffnen' })[0]);
+    await userEvent.click(await screen.findByRole('button', { name: 'Als erledigt markieren' }));
+    await waitFor(() => expect(h.tables.reports[0].status).toBe('fixed'));
+  }
+
+  // M2: wie resolve_report in tools/daily/sql.mjs
+  it.each([
+    ['a pending norm', { pending_hash: 'abc' }],
+    ['a stale norm', { stale: true }],
+  ])('marks fixed with %s: card moves to hidden_law_change, not active', async (_label, patch) => {
+    Object.assign(h.tables.norms[0], patch);
+    await markFirstFixed();
+    expect(h.tables.cards[0].status).toBe('hidden_law_change');
+  });
+
+  it('marks fixed while another report is open: card stays hidden_report', async () => {
+    h.tables.reports.push({ id: 'r3', card_id: 'c1', user_id: 'u2', text: 'Noch ein Fehler', status: 'open', resolution: null, seen_by_admin: false, created_at: '2026-11-15T10:00:00Z' });
+    await markFirstFixed();
+    expect(h.tables.cards[0].status).toBe('hidden_report');
+  });
+
+  it('marks fixed: a note of the daily session keeps the card hidden', async () => {
+    h.tables.cards[0].auto_fix_note = 'konnte nicht automatisch korrigiert werden';
+    await markFirstFixed();
+    expect(h.tables.cards[0].status).toBe('hidden_report');
+  });
+
+  it('marks fixed: the admin note from the editor does not block, the card becomes active without note', async () => {
+    h.tables.cards[0].auto_fix_note = 'Vom Admin ausgeblendet';
+    await markFirstFixed();
+    expect(h.tables.cards[0]).toMatchObject({ status: 'active', auto_fix_note: null });
   });
 
   it('warns when card or profile queries fail', async () => {

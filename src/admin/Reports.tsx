@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
+import { ADMIN_NOTE } from './CardEditor';
 
 interface Report {
   id: string;
@@ -74,16 +75,38 @@ export default function Reports() {
 
   async function markFixed(r: Report) {
     setError(null);
+    const failed = () => setError('Aktion fehlgeschlagen. Bitte erneut versuchen.');
     // Card first: a failure leaves the report open and retryable.
-    // Only reactivate cards hidden by this report, not by a law change.
-    const { error: e1 } = await supabase
-      .from('cards')
-      .update({ status: 'active' })
-      .eq('id', r.card_id)
-      .eq('status', 'hidden_report');
-    if (e1) return setError('Aktion fehlgeschlagen. Bitte erneut versuchen.');
+    // Like resolve_report in tools/daily/sql.mjs (M2): only a card hidden by a report is touched. It becomes active
+    // only without a note of the daily session, without another open report and while none of its norms has a
+    // pending change or is stale; with such a norm it moves to hidden_law_change (the daily session takes it up).
+    // The admin's own note from the editor (R16) does not block the admin here and is cleared.
+    const [card, links, open] = await Promise.all([
+      supabase.from('cards').select('status, auto_fix_note').eq('id', r.card_id).single(),
+      supabase.from('card_norms').select('norm_id').eq('card_id', r.card_id),
+      supabase.from('reports').select('id').eq('card_id', r.card_id).eq('status', 'open'),
+    ]);
+    if (card.error || links.error || open.error) return failed();
+    const c = card.data as { status: string; auto_fix_note: string | null };
+    const normIds = ((links.data ?? []) as { norm_id: string }[]).map((l) => l.norm_id);
+    const norms = normIds.length
+      ? await supabase.from('norms').select('id, pending_hash, stale').in('id', normIds)
+      : { data: [], error: null };
+    if (norms.error) return failed();
+    const lawChange = ((norms.data ?? []) as { pending_hash: string | null; stale: boolean }[]).some(
+      (n) => n.pending_hash != null || n.stale,
+    );
+    const otherOpen = ((open.data ?? []) as { id: string }[]).some((o) => o.id !== r.id);
+    const blockingNote = c.auto_fix_note != null && c.auto_fix_note !== ADMIN_NOTE;
+    if (c.status === 'hidden_report' && !otherOpen && !blockingNote) {
+      const patch = lawChange
+        ? { status: 'hidden_law_change', auto_fix_note: null }
+        : { status: 'active', auto_fix_note: null };
+      const { error: e1 } = await supabase.from('cards').update(patch).eq('id', r.card_id).eq('status', 'hidden_report');
+      if (e1) return failed();
+    }
     const { error: e2 } = await supabase.from('reports').update({ status: 'fixed' }).eq('id', r.id);
-    if (e2) return setError('Aktion fehlgeschlagen. Bitte erneut versuchen.');
+    if (e2) return failed();
     patchLocal(r.id, { status: 'fixed' });
   }
 

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // CLI: node tools/content/check-cards.mjs <file>   (ohne Endung, z. B. "stgb")
-// Validiert content/<file>.json und schreibt bei Erfolg content/<file>.load.sql.
+// Validiert content/<file>.json und schreibt bei Erfolg content/<file>.load.sql. Hat die Kartendatei keine
+// `norms`, kommen Normen und Quelle aus content/<file>.norms.json (von fetch-norms.mjs, nichts abtippen).
 // Das Lade-SQL bricht ab, wenn das Gesetz schon Karten hat (Ladesperre). Nur `--rebuild` (bewusster
 // Neuaufbau durch den Admin, nie in der täglichen Sitzung) ersetzt vorhandene Karten samt Lernstand.
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { buildLoadSql, validateLawFile } from './cards.mjs'
+import { buildLoadSql, mergeNormsFile, validateLawFile } from './cards.mjs'
 import { lawFileName } from './sources.mjs'
 
 const args = process.argv.slice(2)
@@ -22,6 +23,10 @@ const path = `${contentDir}${base}.json`
 let data
 try {
   data = JSON.parse(readFileSync(path, 'utf8'))
+  const normsPath = `${contentDir}${base}.norms.json`
+  if (data && typeof data === 'object' && !Array.isArray(data.norms)) {
+    data = mergeNormsFile(data, existsSync(normsPath) ? JSON.parse(readFileSync(normsPath, 'utf8')) : null)
+  }
 } catch (err) {
   console.error(`${path}: ${err.message}`)
   process.exit(2)

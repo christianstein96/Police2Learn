@@ -25,7 +25,7 @@ beantwortet Rückfragen: Was nicht sicher geht, bekommt einen Vermerk (`auto_fix
     `node_modules` existiert (kein `ls`)
   - `node tools/daily/<skript>.mjs <argumente>` (`federal-check`, `worklist`, `sql`, `norm-fetch`; genau
     wie in den Schritten unten)
-  - `node tools/content/fetch-norms.mjs <Gesetz> "<Fundstelle>" …` und
+  - `node tools/content/fetch-norms.mjs <Gesetz> --source <quelle> "<Fundstelle>" …` und
     `node tools/content/check-cards.mjs <datei>` (nur Schritt 6)
   - `git status --short` und `git log --oneline -5` (nur lesen)
 
@@ -138,9 +138,12 @@ Ausführen. Ende.
 Normen außerhalb von gesetze-im-internet.de, seit mehr als 3 Tagen ungeprüft oder `stale`, sowie jede Norm mit
 `check_error = 'Notbremse'`.
 
-- **Notbremse zuerst bewerten:** Betrifft sie viele Normen einer Quelle, spricht das für einen geänderten
-  Seitenaufbau oder Parserfehler, nicht für Gesetzesänderungen. Dann keine manuelle Prüfung; in der Bilanz
-  vermerken („Notbremse bei <Quelle>, Parser prüfen“). Nur einzelne, plausible Änderungen prüfst du.
+- **Notbremse immer prüfen (R15):** Jede Norm mit `check_error = 'Notbremse'` prüfst du am nächsten Morgen
+  selbst, egal aus welchem Bereich und wie viele aus einer Quelle stammen. Auch Bundesnormen (`gii:*`) aus einem
+  gebremsten Lauf: Text mit `norm-fetch.mjs` holen und `manual_check`. Viele Normen einer Quelle können auf einen
+  Parserfehler hindeuten: Dann ergibt `manual_check` `changed`, die Karten werden ausgeblendet (sichere Richtung)
+  und erscheinen in Schritt 4; zusätzlich in der Bilanz vermerken („Notbremse bei <Quelle>, Parser prüfen“).
+  Bleibt eine gebremste Norm länger als 7 Tage ungeprüft, blendet die Datenbank ihre Karten ohnehin aus.
 - Texte holen (`norm-fetch.mjs`, Ziele mit `source` und `ref` aus der Liste), dann je Norm
   `{"op": "manual_check", "norm_id": "…", "source": "…", "ref": "…", "from": "content/daily/normen.json"}`.
   Ergebnis `ok` = Karten mit 7-Tage-Vermerk werden automatisch wieder aktiv; `changed` = die Norm steht danach
@@ -160,7 +163,21 @@ Für jede Norm: `text` (bisher) mit `pending_text` (neu) vergleichen, dann jede 
   wenn keine ihrer Normen `pending_hash` hat oder `stale` ist (sonst bleibt sie aus, bis auch die andere Norm
   übernommen ist).
 - Karte mit `hidden_report` und offener Meldung: Meldung zuerst nach Schritt 5 gegen `pending_text`
-  behandeln und erledigen (`resolve_report`), dann die Karte in `activate` aufnehmen.
+  behandeln und erledigen (`resolve_report`, in derselben Datei **vor** `take_over`), dann die Karte in
+  `activate` aufnehmen. Eine Karte mit noch offener Meldung schaltet `take_over_norm` nie frei.
+- **Karten mit Vermerk** (`auto_fix_note` gesetzt) **nie** in `activate`, außer du hast die Karte in dieser
+  Sitzung selbst korrigiert: dann in derselben Operationsdatei `card_update` mit `"auto_fix_note": null`, danach
+  `take_over` mit der Karte in `activate`. `take_over_norm` schaltet eine Karte mit Vermerk nie frei und verlangt
+  sie auch nicht in `activate`.
+- **Vermerk „Vom Admin ausgeblendet“:** Diese Karte hat der Admin bewusst ausgeblendet. **Nie freischalten**,
+  nie den Vermerk ändern oder löschen (`card_update`/`card_note` mit Vermerk brechen dafür ab). Inhalt nur
+  anpassen, wenn nötig (`card_update` **ohne** `auto_fix_note`); die Karte bleibt aus, bis der Admin sie aktiv setzt.
+- **Wann eine Karte mit Vermerk wieder aufgegriffen wird (M4):** nur, wenn sich eine ihrer Normen erneut ändert
+  (sie steht dann mit neuem `pending_text` in `changedNorms`) oder eine Meldung jünger ist als die letzte
+  Änderung der Karte (`openReports`). Dann prüfst du sie wie oben neu: Ist sie jetzt sicher anpassbar,
+  `card_update` mit `"auto_fix_note": null` und in `activate` (Zweitprüfung vorher); sonst bleibt der Vermerk,
+  ggf. mit neuer Begründung (`card_note`). Ohne solchen Anlass bleibt eine Karte mit Vermerk unberührt; ihre
+  Norm übernimmst du trotzdem (`take_over` ohne diese Karte).
 - Korrekturen und `take_over` einer Norm gehören in **eine** Operationsdatei (atomar). Bricht die Sitzung
   vorher ab, bleibt die Norm offen und die Karten ausgeblendet; die nächste Sitzung macht weiter.
 
@@ -188,6 +205,8 @@ Je Meldung die Karte gegen den Normtext prüfen (`norm_texts`; hat eine Norm `pe
 - Freischalten wie in `src/admin/Reports.tsx`: `resolve_report` schaltet eine Karte nur aus `hidden_report`
   frei, und nur wenn sie keinen Vermerk hat, keine weitere Meldung offen ist und keine ihrer Normen
   `pending_hash` hat oder `stale` ist. Sonst bleibt sie ausgeblendet bis zur Übernahme (Schritt 4).
+- Karte mit Vermerk „Vom Admin ausgeblendet“: Meldung prüfen und erledigen wie oben (Inhalt ggf. per
+  `card_update` **ohne** `auto_fix_note` korrigieren); die Karte bleibt ausgeblendet, den Vermerk nie anfassen.
 
 ## Schritt 6: newLaws (Gesetze ohne Karten)
 
@@ -196,14 +215,25 @@ Je Meldung die Karte gegen den Normtext prüfen (`norm_texts`; hat eine Norm `pe
 - Sonst Karten nach den Regeln aus Teil 2 (`docs/superpowers/specs/2026-12-20-lernapp-teil2-karten-design.md`,
   Abschnitte Entscheidungen/Kartenmix und Prüfung): 20–30 Karten, etwa ein Drittel Fallkarten (PAG/StPO mehr),
   Streifenpraxis, Fundstelle in `norm_ref`, **kein „Stand“, kein Datum**.
-- Normtexte mit `node tools/content/fetch-norms.mjs <Gesetz> "<Fundstelle>" …` holen
-  (schreibt `content/<datei>.norms.json`). Jede Norm braucht `source`; ohne Angabe gilt die Quelle des
-  Gesetzes. Im Tatbestandskatalog muss jede Nicht-TBNR-Norm `source` angeben.
-- Karten in `content/<datei>.json` schreiben, Zweitprüfung aller Karten gegen die Normtexte, dann
-  `node tools/content/check-cards.mjs <datei>` (prüft mit `validateLawFile`, schreibt
-  `content/<datei>.load.sql` mit `buildLoadSql`). Datei lesen und unverändert ausführen. Nur für ein Gesetz
-  **ohne Karten**: Das Lade-SQL bricht mit „Ladesperre“ ab, wenn das Gesetz schon echte Karten hat (dann
-  nichts geändert; nicht umgehen, kein `--rebuild`, in der Bilanz vermerken).
+- Normtexte mit `node tools/content/fetch-norms.mjs <Gesetz> --source <quelle> "<Fundstelle>" …` holen
+  (schreibt `content/<datei>.norms.json` mit Quelle und Normtexten; `<datei>` ist der Kurzname klein, Umlaute
+  umschrieben, `/` und Leerzeichen als `-`). `<Gesetz>` ist genau der `short_name` aus `newLaws`. `--source` ist
+  für ein vom Admin angelegtes Gesetz Pflicht: `gii:<kürzel>` (gesetze-im-internet.de, Kürzel aus der URL,
+  z. B. `gii:waffg_2002`), `bayern:<dokument>` (gesetze-bayern.de, z. B. `bayern:BayPAG`) oder `eu:<celex>`
+  (konsolidierte Fassung, z. B. `eu:02019R0947`). Fest hinterlegte Gesetze brauchen es nicht.
+- Karten in `content/<datei>.json` als `{"law": "<Gesetz>", "cards": […]}` schreiben, **ohne `norms`**:
+  `check-cards.mjs` übernimmt Normen und Quelle unverändert aus `content/<datei>.norms.json` (nie Normtexte
+  oder Hashes abtippen). Jede Karte nennt in `norms` die Fundstellen genau wie in der Normdatei.
+  Zweitprüfung aller Karten gegen die Normtexte, dann `node tools/content/check-cards.mjs <datei>` (prüft mit
+  `validateLawFile`, schreibt `content/<datei>.load.sql`). Datei lesen und unverändert ausführen. Das Lade-SQL
+  legt nur neue Normen an (bestehende nie überschreiben), lädt die Karten und setzt das Gesetz auf `active`
+  (vorher `pending_generation`, für Lernende unsichtbar). Nur für ein Gesetz **ohne Karten**: Es bricht mit
+  „Ladesperre“ ab, wenn das Gesetz schon echte Karten hat (dann nichts geändert; nicht umgehen, kein
+  `--rebuild`, in der Bilanz vermerken).
+- **Scheitert Schritt 6** (Quelle nicht ermittelbar, Normen nicht abrufbar, `check-cards.mjs` meldet Fehler, die
+  du nicht sicher beheben kannst, Lade-SQL bricht ab): `{"op": "law_note", "law_id": "…", "auto_fix_note":
+  "<Grund>"}`. Damit fällt das Gesetz aus `newLaws`, und die nächste Sitzung beginnt nicht jeden Tag neu; der
+  Admin sieht den Grund. Nie umgehen (keine abgetippten Normtexte, keine andere Quelle).
 
 ## Schritt 7: Bilanz
 
