@@ -1,0 +1,29 @@
+name: GII-Erreichbarkeit (Test)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/gii-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: gesetze-im-internet.de abrufen
+        run: |
+          ok=0; fail=0
+          for law in stgb stpo stvo stvg owig btmg asylg luftvg fev_2010 aufenthg; do
+            code=000
+            for try in 1 2 3; do
+              code=$(curl -sS -o /tmp/$law.zip -w '%{http_code}' --max-time 60 "https://www.gesetze-im-internet.de/$law/xml.zip" || true)
+              [ "$code" = "200" ] && break
+              sleep 10
+            done
+            size=$(stat -c %s /tmp/$law.zip 2>/dev/null || echo 0)
+            if [ "$code" = "200" ] && unzip -tq /tmp/$law.zip >/dev/null 2>&1; then ok=$((ok+1)); echo "::notice title=$law::HTTP $code, $size Bytes, Versuch $try"
+            else fail=$((fail+1)); echo "::warning title=$law::HTTP $code, $size Bytes"; fi
+          done
+          echo "::notice title=Ergebnis::$ok ok, $fail fehlgeschlagen"
+          [ "$fail" = "0" ]
