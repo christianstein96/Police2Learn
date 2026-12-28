@@ -32,4 +32,4 @@ Stand nach Teil 3 (2026-12-27): Jeder Punkt ist als erledigt oder offen markiert
 ## Offen aus Teil 2
 
 - Der Hash von § 242 StGB wurde beim Nachprüfen nicht bestätigt (Quelle nicht erreichbar). **Erledigt:** am 2026-12-27 in der Bundesprüfung mit „ok“ bestätigt.
-- § 32 LuftVG ist nicht gespeichert. Nach dem Abruf die betroffene LuftVG-Karte darauf umstellen. **Offen:** die Norm ist noch nicht gespeichert, die betroffene Karte noch nicht umgestellt.
+- § 32 LuftVG ist nicht gespeichert. Nach dem Abruf die betroffene LuftVG-Karte darauf umstellen. **Erledigt (2026-12-28):** § 32 LuftVG aus gesetze-im-internet.de gespeichert; die Karte zu § 58 Abs. 1 Nr. 10 LuftVG nennt jetzt § 32 und ist mit ihm verknüpft (Zweitprüfung ok).
