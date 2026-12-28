@@ -13,11 +13,16 @@ describe('worklistQuery', () => {
   })
   it('enth\u00e4lt die Kriterien', () => {
     expect(sql).toContain('pending_hash is not null')
-    expect(sql).toContain("interval '3 days'")
     expect(sql).toContain("check_error = 'Notbremse'")
     expect(sql).toContain('n.stale')
     expect(sql).toContain("r.status = 'open'")
     expect(sql).toContain('r.created_at > c.updated_at')
     expect(sql).toContain('l.auto_fix_note is null')
+  })
+  it('Wochenlauf: staleCandidates nur Notbremse-Normen, aus allen Quellen (Schritt 0 prüft alle Normen)', () => {
+    const stale = sql.slice(sql.indexOf("'staleCandidates'"), sql.indexOf("'newLaws'"))
+    expect(stale).toContain("n.check_error = 'Notbremse'")
+    expect(stale).not.toContain('gii:')
+    expect(stale).not.toContain("interval '3 days'")
   })
 })

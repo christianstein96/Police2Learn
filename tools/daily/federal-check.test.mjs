@@ -41,9 +41,14 @@ describe('parseTargets', () => {
   it('verweigert eine ver\u00e4nderte Abschrift', () => {
     expect(() => parseTargets({ targets: [['gii:stgb', '\u00a7 1 StGB'], ['gii:stvo_2013', '\u00a7 25 StVO']], md5: sum })).toThrow(/Pr\u00fcfsumme/)
   })
-  it('nur gii-Quellen', () => {
-    const t = [['kba', 'TBNR 123456']]
-    expect(() => parseTargets({ targets: t, md5: md5('kba|TBNR 123456') })).toThrow(/gii/)
+  it('alle Quellen des Wochenlaufs (gii, bayern, eu, kba)', () => {
+    const t = [['bayern:BayPAG', 'Art. 13 PAG'], ['eu:02019R0947', 'Art. 2 EU 2019/947'], ['gii:stgb', '\u00a7 1 StGB'], ['kba', 'TBNR 123456']]
+    const sum2 = md5(t.map(([s, r]) => `${s}|${r}`).join('\n'))
+    expect(parseTargets({ targets: t, md5: sum2 }).list.map((x) => x.source)).toEqual(['bayern:BayPAG', 'eu:02019R0947', 'gii:stgb', 'kba'])
+  })
+  it('unbekannte Quellkennung wird abgelehnt', () => {
+    const t = [['xyz:foo', '\u00a7 1']]
+    expect(() => parseTargets({ targets: t, md5: md5('xyz:foo|\u00a7 1') })).toThrow(/Quelle/)
   })
 })
 
@@ -53,14 +58,18 @@ describe('SQL der Bundespr\u00fcfung', () => {
     expect(sql).toMatch(/update public\.check_runs set finished_at = started_at, failed = true/)
     expect(sql).toMatch(/scope = 'bund' and finished_at is null/)
     expect(sql).toContain('public.start_federal_check()')
-    expect(sql).toContain("source like 'gii:%'")
+    // Wochenlauf: alle Normen mit Karte, keine Einschränkung auf gesetze-im-internet.de
+    expect(sql).not.toContain('gii:')
+    expect(sql).toContain('exists (select 1 from public.card_norms cn where cn.norm_id = n.id)')
     expect(sql).toContain('md5(')
     expect(targetsSql()).not.toMatch(/start_federal_check|update|insert/)
   })
-  it('Abschluss: finalize_norm_check nur f\u00fcr genau einen offenen Bundeslauf', () => {
+  it('Abschluss: finalize_norm_check nur f\u00fcr genau einen offenen Claude-Lauf', () => {
     const sql = finalizeSql()
     expect(sql).toContain('perform public.finalize_norm_check(v_run)')
     expect(sql).toMatch(/if v_n <> 1 then raise exception/)
+    // Platzhalter-Prüfung und Liste der nicht-ok-Normen über alle Quellen
+    expect(sql).not.toContain('gii:')
   })
 
   const items = [
@@ -122,7 +131,7 @@ describe('SQL der Bundespr\u00fcfung', () => {
   it('Abschluss bricht ab, wenn ein Platzhalter je in pending_hash l\u00e4nde', () => {
     expect(finalizeSql()).toMatch(/pending_hash !~ '\^\[0-9a-f\]\{64\}\$'\) then\s+raise exception/)
   })
-  it('liegen gebliebener Lauf: finished_at = started_at (36-h-Alarm bleibt)', () => {
+  it('liegen gebliebener Lauf: finished_at = started_at (8-Tage-Alarm bleibt)', () => {
     expect(startSql()).toContain('set finished_at = started_at, failed = true')
   })
 })

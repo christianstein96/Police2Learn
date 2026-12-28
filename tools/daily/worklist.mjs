@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Arbeitsliste der täglichen Claude-Sitzung.
+// Arbeitsliste der wöchentlichen Claude-Sitzung.
 //   node tools/daily/worklist.mjs [ausgabe.sql]   (Standard: content/daily/worklist.sql)
 // Die Sitzung liest die Datei mit dem Read-Werkzeug und übergibt sie unverändert an execute_sql.
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -13,14 +13,14 @@ import { fileURLToPath } from 'node:url'
  *   Eine weggefallene Norm (pending_hash = 'weggefallen') nur, solange noch eine ihrer Karten keinen Vermerk hat.
  * - openReports: offene Meldungen, deren Karte keinen auto_fix_note hat oder die jünger sind als die letzte
  *   Änderung der Karte (updated_at; den Zeitpunkt des Vermerks speichert die Datenbank nicht eigens).
- * - staleCandidates: Normen mit Karte ohne offene Änderung, die die Sitzung selbst prüfen muss: Prüfung seit mehr
- *   als 3 Tagen erfolglos (unchecked_since) oder stale (auch bei check_status 'ok', stale zählt als ungeprüft),
- *   jeweils außerhalb von gesetze-im-internet.de (die prüft die Bundesprüfung täglich), sowie jede Norm mit
- *   check_error 'Notbremse'.
+ * - staleCandidates: Normen mit Karte ohne offene Änderung, die die Sitzung selbst prüfen muss: jede Norm mit
+ *   check_error 'Notbremse', gleich aus welcher Quelle. Seit dem Wochenlauf (0011) prüft Schritt 0 alle Normen
+ *   aller Quellen mit Wiederholungen; eine dort ungeprüfte oder stale Norm wird nicht noch einmal einzeln
+ *   abgerufen (7-Tage-Regel und Sicherheitsnetz greifen von selbst).
  * - newLaws: Gesetze ohne Karten und ohne auto_fix_note.
  */
 export function worklistQuery() {
-  return `-- Arbeitsliste der täglichen Claude-Sitzung (nur lesen)
+  return `-- Arbeitsliste der wöchentlichen Claude-Sitzung (nur lesen)
 with card_json as (
   select c.id, c.updated_at, c.auto_fix_note, json_build_object(
            'id', c.id, 'law', l.short_name, 'status', c.status, 'auto_fix_note', c.auto_fix_note,
@@ -74,9 +74,7 @@ select json_build_object(
       from public.norms n join public.laws l on l.id = n.law_id
      where n.pending_hash is null
        and exists (select 1 from public.card_norms cn where cn.norm_id = n.id)
-       and (n.check_error = 'Notbremse'
-            or (n.source not like 'gii:%'
-                and (n.unchecked_since < now() - interval '3 days' or n.stale)))
+       and n.check_error = 'Notbremse'
   ), '[]'::json),
   'newLaws', coalesce((
     select json_agg(json_build_object('law_id', l.id, 'short_name', l.short_name, 'full_name', l.full_name,

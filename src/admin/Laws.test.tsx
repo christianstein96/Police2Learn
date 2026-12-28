@@ -59,7 +59,7 @@ beforeEach(() => {
   h.n = 0;
 });
 
-const PENDING = 'Karten werden bei der nächsten täglichen Aktualisierung erstellt';
+const PENDING = 'Karten werden bei der nächsten wöchentlichen Aktualisierung (sonntags) erstellt';
 
 describe('Laws', () => {
   it('lists categories with laws, card count for active, hint for pending', async () => {

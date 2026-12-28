@@ -1,12 +1,17 @@
 ---
 name: taeglicher-lauf
-description: Runbook der täglichen Claude-Sitzung (05:17 Europe/Berlin) für Police2Learn – Bundesprüfung, geänderte Normen, Meldungen, neue Gesetze, Bilanz. Nur im Supabase-Projekt ncxluhrsnjvjgcbgijzr.
+description: Runbook der wöchentlichen Claude-Sitzung (sonntags 00:00 Europe/Berlin) für Police2Learn – Wochenprüfung aller Quellen, geänderte Normen, Meldungen, neue Gesetze, Bilanz. Nur im Supabase-Projekt ncxluhrsnjvjgcbgijzr.
 ---
 
-# Täglicher Lauf
+# Wöchentlicher Lauf
 
-Du bist die tägliche, unbeaufsichtigte Sitzung. Arbeite die Schritte **in dieser Reihenfolge** ab. Niemand
-beantwortet Rückfragen: Was nicht sicher geht, bekommt einen Vermerk (`auto_fix_note`) und bleibt ausgeblendet.
+Du bist die wöchentliche, unbeaufsichtigte Sitzung (geplanter Auftrag, sonntags 00:00 Uhr Europe/Berlin; der
+Skill heißt aus historischen Gründen `taeglicher-lauf`). Seit dem Nachtrag 2026-12-28 prüft **nur diese Sitzung**
+die Normen, einmal pro Woche und für **alle Quellen**; Supabase ruft nichts mehr selbst ab. Ein täglicher
+Datenbankauftrag ohne Webabruf (`norm_safety_net`) blendet die Karten jeder Norm aus, die länger als 8 Tage nicht
+geprüft wurde (Vermerk „Quelle seit 7 Tagen nicht prüfbar“); dein nächster erfolgreicher Lauf gibt sie wieder frei.
+Arbeite die Schritte **in dieser Reihenfolge** ab. Niemand beantwortet Rückfragen: Was nicht sicher geht, bekommt
+einen Vermerk (`auto_fix_note`) und bleibt ausgeblendet.
 
 ## Grundregeln (gelten in jedem Schritt)
 
@@ -70,35 +75,39 @@ Normtexte holen: Ziele als `[{"source": "…", "ref": "…"}]` in `content/daily
 (bis zu 20 Minuten Wiederholung je Quelle; für StVO, BKatV, AufenthG, FreizügG/EU und LuftVO ersatzweise
 rechtsinformationen.bund.de).
 
-## Schritt 0: Bundesprüfung (immer zuerst)
+## Schritt 0: Wochenprüfung aller Quellen (immer zuerst)
 
-Prüft alle Normen mit `source` `gii:*` und Karte. gesetze-im-internet.de ist unzuverlässig (30–50 % der
-Abrufe gelingen); das Skript wiederholt je Quelle bis zu 20 Minuten.
+Prüft **alle Normen mit Karte aus allen Quellen** in einem Lauf: gesetze-im-internet.de (`gii:*`, für StVO,
+BKatV, AufenthG, FreizügG/EU und LuftVO ersatzweise rechtsinformationen.bund.de), gesetze-bayern.de
+(`bayern:*`), EUR-Lex/Cellar (`eu:*`) und KBA (`kba`). Das Skript heißt weiter `federal-check.mjs`, der Lauf hat
+in `check_runs` weiter den Bereich `bund` (heißt seit Migration 0011 „Claude-Lauf, alle Quellen“).
+gesetze-im-internet.de ist unzuverlässig (30–50 % der Abrufe gelingen); das Skript wiederholt je Quelle bis zu
+20 Minuten, alle Quellen gleichzeitig.
 
 1. `node tools/daily/federal-check.mjs prepare`
-2. `content/daily/bund/start.sql` lesen und ausführen. Es schließt einen liegen gebliebenen Bundeslauf als
-   Fehler (`finished_at = started_at`, der 36-Stunden-Alarm bleibt also bestehen), ruft
+2. `content/daily/bund/start.sql` lesen und ausführen. Es schließt einen liegen gebliebenen Lauf als
+   Fehler (`finished_at = started_at`, der 8-Tage-Alarm bleibt also bestehen), ruft
    `start_federal_check()` auf und liefert eine Zeile mit der Spalte `result`.
 3. `content/daily/bund/targets.json` mit dem Write-Werkzeug schreiben. Inhalt ist **genau der Wert der
    Spalte `result`**: das JSON-Objekt `{"run_id": …, "targets": [[…], …], "md5": "…"}`, das `execute_sql`
    innerhalb der Markierungen `<untrusted-data-…>` liefert, also ohne die umgebende Liste `[{"result": …}]`,
    ohne die Markierungen und ohne den Hinweistext davor und danach. Nichts kürzen, umformatieren oder ergänzen.
-   Das ist die einzige Abschrift; die Prüfsumme sichert sie.
+   Das ist die einzige Abschrift (rund 270 Einträge aus allen Quellen); die Prüfsumme sichert sie.
 4. `node tools/daily/federal-check.mjs phase1` **im Hintergrund starten**: Bash-Werkzeug mit
    `run_in_background: true` (Timeout im Hintergrund z. B. 3 600 000 ms). Der Lauf dauert im ungünstigsten
    Fall etwa 25 Minuten (20 Minuten Wiederholung je Quelle, dazu die Ersatzquelle). Nicht mit `sleep` oder
    wiederholten Abfragen warten: Das Werkzeug meldet sich von selbst, sobald der Befehl endet. Bis dahin
-   nichts anderes an der Bundesprüfung tun; danach die Ausgabe lesen. Meldet es gleich zu Beginn einen Fehler zu `targets.json`
+   nichts anderes an der Wochenprüfung tun; danach die Ausgabe lesen. Meldet es gleich zu Beginn einen Fehler zu `targets.json`
    (Prüfsumme passt nicht, Format, kein gültiges JSON): Schritt 3
    aus demselben Ergebnis wiederholen und Phase 1 erneut starten, **höchstens zweimal**. Scheitert es dann
    noch: abbrechen, kein `phase1.sql`, kein `finalize.sql`; weiter mit Schritt 1 und in der Bilanz
-   (`summary`) „Bundesprüfung abgebrochen: Zielliste nicht lesbar übertragen“ vermerken. Der offene Lauf
+   (`summary`) „Wochenprüfung abgebrochen: Zielliste nicht lesbar übertragen“ vermerken. Der offene Lauf
    wird beim nächsten `start.sql` als Fehler geschlossen.
 5. `content/daily/bund/phase1.sql` lesen und ausführen. Es enthält keine Normtexte, nur Nummern und
    Hash-Präfixe; die Datenbank vergleicht selbst. Prüfe im Ergebnis: `md5_ok` true, `unmatched` und
-   `not_in_file` leer. **Ist eines davon nicht erfüllt:** Bundesprüfung hier beenden – keine Phase 2, **kein
+   `not_in_file` leer. **Ist eines davon nicht erfüllt:** Wochenprüfung hier beenden – keine Phase 2, **kein
    `finalize.sql`**, nichts von Hand schließen oder ändern. In der Bilanz (`summary`) vermerken
-   („Bundesprüfung abgebrochen: md5_ok/unmatched/not_in_file …“ mit den Werten) und weiter mit Schritt 1.
+   („Wochenprüfung abgebrochen: md5_ok/unmatched/not_in_file …“ mit den Werten) und weiter mit Schritt 1.
    Den offenen Lauf schließt das nächste `start.sql` als Fehler.
 6. **Notbremse** (`brake` true): Die Datenbank hat gezählt, dass mehr als 10 Normen (oder mehr als 10 % der
    gemeldeten) geändert wären (`brake_changed` von `brake_reported`). Dann ist `need_text` leer und es gibt
@@ -109,16 +118,17 @@ Abrufe gelingen); das Skript wiederholt je Quelle bis zu 20 Minuten.
    den Hash). Erwartet: `invalid_hash` leer und `still_without_text` 0. Sonst `phase2.sql` einmal erneut
    unverändert übergeben; bleibt es dabei, trotzdem weiter mit 7 (Normen ohne Text wertet finalize als
    ungeprüft, nicht als geändert) und in der Bilanz vermerken.
-7. `content/daily/bund/finalize.sql` lesen und ausführen (`finalize_norm_check` für den offenen Bundeslauf).
+7. `content/daily/bund/finalize.sql` lesen und ausführen (`finalize_norm_check` für den offenen Lauf).
    Ergebnis notieren (ok/changed/unchecked; bei `failed` und Fehlertext `Notbremse: …` die Zahl). Nach einer
-   Notbremse nichts weiter an der Bundesprüfung tun: Die Normen erscheinen in Schritt 3 mit
-   `check_error = 'Notbremse'`.
+   Notbremse nichts weiter an der Wochenprüfung tun: Die gebremsten Normen aller Quellen erscheinen **in dieser
+   Sitzung** in Schritt 3 mit `check_error = 'Notbremse'`.
 
 Bricht etwas ab, bevor `finalize.sql` lief: höchstens einmal neu ab 1. beginnen, sonst in der Bilanz
-vermerken. Nie `finalize.sql` ohne Phase 1 ausführen (alle Bundesnormen würden „kein Ergebnis“ und zählen
-ungeprüft). Fehlt eine Norm bei gesetze-im-internet.de, meldet Phase 1 sie als `missing`: finalize setzt sie
-auf `pending_hash = 'weggefallen'` und blendet ihre Karten aus. Die Ersatzquelle kann einen Wegfall nie
-belegen (dort fehlend = ungeprüft).
+vermerken. Nie `finalize.sql` ohne Phase 1 ausführen (alle Normen würden „kein Ergebnis“ und zählen
+ungeprüft). Fehlt eine Norm in ihrer amtlichen Quelle (gesetze-im-internet.de, gesetze-bayern.de, EUR-Lex, KBA),
+meldet Phase 1 sie als `missing`: finalize setzt sie auf `pending_hash = 'weggefallen'` und blendet ihre Karten
+aus. Die Ersatzquelle kann einen Wegfall nie belegen (dort fehlend = ungeprüft). Fällt der Wochenlauf aus, blendet
+nach 8 Tagen das Sicherheitsnetz aus; der nächste erfolgreiche Lauf gibt die Karten frei.
 
 ## Schritt 1: Arbeitsliste
 
@@ -130,20 +140,22 @@ oder Normen ändert, kannst du die Arbeitsliste erneut ausführen, um den Stand 
 
 Sind alle vier Listen leer: Operationsdatei mit genau einer Operation
 `{"op": "claude_run", "cards_fixed": 0, "cards_released": 0, "reports_unfounded": 0, "cards_noted": 0, "laws_built": 0, "summary": "Nichts zu tun"}`
-(an `summary` darfst du das Ergebnis der Bundesprüfung anhängen, z. B. „Nichts zu tun. Bundesprüfung: 183 ok“).
+(an `summary` darfst du das Ergebnis der Wochenprüfung anhängen, z. B. „Nichts zu tun. Wochenprüfung: 274 ok“).
 Ausführen. Ende.
 
 ## Schritt 3: staleCandidates (selbst prüfen)
 
-Normen außerhalb von gesetze-im-internet.de, seit mehr als 3 Tagen ungeprüft oder `stale`, sowie jede Norm mit
-`check_error = 'Notbremse'`.
+Jede Norm mit `check_error = 'Notbremse'`, aus allen Quellen. Ungeprüfte oder `stale` Normen ohne Notbremse
+stehen nicht mehr in der Liste: Schritt 0 hat sie gerade mit Wiederholungen abgefragt; ein zweiter Einzelabruf
+bringt nichts, und die 7-Tage-Regel bzw. das 8-Tage-Sicherheitsnetz greifen von selbst.
 
-- **Notbremse immer prüfen (R15):** Jede Norm mit `check_error = 'Notbremse'` prüfst du am nächsten Morgen
-  selbst, egal aus welchem Bereich und wie viele aus einer Quelle stammen. Auch Bundesnormen (`gii:*`) aus einem
-  gebremsten Lauf: Text mit `norm-fetch.mjs` holen und `manual_check`. Viele Normen einer Quelle können auf einen
+- **Notbremse immer prüfen (R15):** Jede Norm mit `check_error = 'Notbremse'` prüfst du **in derselben
+  Sitzung** selbst, gleich aus welcher Quelle (gii, bayern, eu, kba) und wie viele aus einer Quelle stammen:
+  Text mit `norm-fetch.mjs` holen und `manual_check`. Viele Normen einer Quelle können auf einen
   Parserfehler hindeuten: Dann ergibt `manual_check` `changed`, die Karten werden ausgeblendet (sichere Richtung)
   und erscheinen in Schritt 4; zusätzlich in der Bilanz vermerken („Notbremse bei <Quelle>, Parser prüfen“).
-  Bleibt eine gebremste Norm länger als 7 Tage ungeprüft, blendet die Datenbank ihre Karten ohnehin aus.
+  Bleibt eine gebremste Norm länger als 7 Tage ungeprüft (also auch im nächsten Wochenlauf), blendet die
+  Datenbank ihre Karten ohnehin aus.
 - Texte holen (`norm-fetch.mjs`, Ziele mit `source` und `ref` aus der Liste), dann je Norm
   `{"op": "manual_check", "norm_id": "…", "source": "…", "ref": "…", "from": "content/daily/normen.json"}`.
   Ergebnis `ok` = Karten mit 7-Tage-Vermerk werden automatisch wieder aktiv; `changed` = die Norm steht danach
@@ -232,14 +244,14 @@ Je Meldung die Karte gegen den Normtext prüfen (`norm_texts`; hat eine Norm `pe
   `--rebuild`, in der Bilanz vermerken).
 - **Scheitert Schritt 6** (Quelle nicht ermittelbar, Normen nicht abrufbar, `check-cards.mjs` meldet Fehler, die
   du nicht sicher beheben kannst, Lade-SQL bricht ab): `{"op": "law_note", "law_id": "…", "auto_fix_note":
-  "<Grund>"}`. Damit fällt das Gesetz aus `newLaws`, und die nächste Sitzung beginnt nicht jeden Tag neu; der
+  "<Grund>"}`. Damit fällt das Gesetz aus `newLaws`, und die nächste Sitzung beginnt nicht jede Woche neu; der
   Admin sieht den Grund. Nie umgehen (keine abgetippten Normtexte, keine andere Quelle).
 
 ## Schritt 7: Bilanz
 
 Eine Operationsdatei mit `claude_run`: `cards_fixed` (korrigierte Karten), `cards_released` (freigeschaltete
 Karten), `reports_unfounded` (abgelehnte Meldungen), `cards_noted` (neue Vermerke), `laws_built` (neue
-Gesetze), `summary` (kurz: Bundesprüfung, was geändert wurde, was offen bleibt). Ausführen. Ende.
+Gesetze), `summary` (kurz: Wochenprüfung, was geändert wurde, was offen bleibt). Ausführen. Ende.
 
 ## Merkliste
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SQL-Bausteine der täglichen Claude-Sitzung und CLI:
+// SQL-Bausteine der wöchentlichen Claude-Sitzung und CLI:
 //   node tools/daily/sql.mjs <eingabe.json> <ausgabe.sql>
 // Die Eingabe ist eine JSON-Liste von Operationen (oder {ops: [...]}), die Ausgabe ein atomarer do-Block
 // mit anschließender Ergebnisliste. Die Sitzung liest die Ausgabedatei mit dem Read-Werkzeug und übergibt

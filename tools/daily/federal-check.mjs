@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Bundesprüfung der täglichen Claude-Sitzung (Nachtrag 2026-12-26): alle Normen mit source gii:* und mindestens
-// einer Karte, direkt bei gesetze-im-internet.de, für fünf Gesetze ersatzweise bei rechtsinformationen.bund.de.
-// Die Ergebnisse gehen in norm_check_results eines Laufs im Bereich 'bund'; finalize_norm_check bewertet sie
-// mit denselben Regeln wie nachts (Notbremse, Wegfall, 7-Tage-Regel).
+// Wochenprüfung der geplanten Claude-Sitzung (Nachträge 2026-12-26 und 2026-12-28): alle Normen mit mindestens
+// einer Karte aus allen Quellen (gesetze-im-internet.de, gesetze-bayern.de, EUR-Lex/Cellar, KBA), für fünf
+// Bundesgesetze ersatzweise bei rechtsinformationen.bund.de. Die Ergebnisse gehen in norm_check_results eines Laufs
+// im Bereich 'bund' (seit 0011: „Claude-Lauf, alle Quellen“); finalize_norm_check bewertet sie (Notbremse, Wegfall,
+// offene Änderung, 7-Tage-Regel). Der Dateiname bleibt aus Gründen der Erlaubnisregeln und des Runbooks.
 //
 //   node tools/daily/federal-check.mjs prepare [--dir D]          → D/start.sql, D/targets.sql, D/finalize.sql
 //   (Sitzung: start.sql ausführen, Ergebnis-JSON unverändert als D/targets.json speichern)
@@ -38,16 +39,17 @@ const BRAKE_PLACEHOLDER = ''
 const BRAKE_MAX = 10
 const HASH = /^[0-9a-f]{64}$/
 const KINDS = new Set(['found', 'changed', 'unchecked'])
+/** Quellkennungen wie in der Edge Function: gii:…, bayern:…, eu:… oder kba. */
+const SOURCE = /^(kba|(gii|bayern|eu):[\w.-]+)$/
 
 const lit = (s) => (s === null || s === undefined ? 'null' : `'${String(s).replace(/\u0000/g, '').replace(/'/g, "''")}'`)
 const md5 = (s) => createHash('md5').update(s, 'utf8').digest('hex')
 
-// Zielliste: eindeutige (source, ref) der gii-Normen mit Karte, nummeriert in fester Reihenfolge.
+// Zielliste: eindeutige (source, ref) aller Normen mit Karte (alle Quellen), nummeriert in fester Reihenfolge.
 const TARGETS = `tg as (
   select row_number() over (order by s.source collate "C", s.ref collate "C") as idx, s.source, s.ref
     from (select distinct n.source, n.ref from public.norms n
-           where n.source like 'gii:%'
-             and exists (select 1 from public.card_norms cn where cn.norm_id = n.id)) s
+           where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)) s
 ), tgsum as (
   select md5(coalesce(string_agg(tg.source || '|' || tg.ref, E'\\n' order by tg.idx), '')) as md5, count(*) as n from tg
 )`
@@ -59,10 +61,10 @@ declare v_n int;
 begin
   select count(*) into v_n from public.check_runs where scope = 'bund' and finished_at is null;
   if v_n <> 1 then
-    raise exception 'Bundesprüfung: genau ein offener Lauf im Bereich bund erwartet, gefunden: % (zuerst start.sql ausführen)', v_n;
+    raise exception 'Wochenprüfung: genau ein offener Lauf im Bereich bund erwartet, gefunden: % (zuerst start.sql ausführen)', v_n;
   end if;
   if (with ${TARGETS.replace(/\n/g, '\n  ')} select md5 from tgsum) <> ${lit(sum)} then
-    raise exception 'Bundesprüfung: Die Normliste hat sich seit start.sql geändert. Neu beginnen (start.sql).';
+    raise exception 'Wochenprüfung: Die Normliste hat sich seit start.sql geändert. Neu beginnen (start.sql).';
   end if;
 end $chk$;
 `
@@ -72,10 +74,10 @@ export function targetsSql() {
   return `with ${TARGETS}\nselect json_build_object(\n  ${TARGETS_JSON}\n) as result;\n`
 }
 
-/** Schließt liegen gebliebene Bundesläufe als Fehler, startet einen neuen Lauf, liefert Zielliste und Prüfsumme. */
+/** Schließt liegen gebliebene Claude-Läufe als Fehler, startet einen neuen Lauf, liefert Zielliste und Prüfsumme. */
 export function startSql() {
   return `update public.check_runs set finished_at = started_at, failed = true,
-       error = 'Abgebrochen: Bundeslauf nicht abgeschlossen, neuer Lauf gestartet'
+       error = 'Abgebrochen: Wochenlauf nicht abgeschlossen, neuer Lauf gestartet'
  where scope = 'bund' and finished_at is null;
 with ${TARGETS}
 select json_build_object(
@@ -85,20 +87,20 @@ select json_build_object(
 `
 }
 
-/** Schließt den offenen Bundeslauf mit finalize_norm_check ab und zeigt das Ergebnis. */
+/** Schließt den offenen Claude-Lauf mit finalize_norm_check ab und zeigt das Ergebnis. */
 export function finalizeSql() {
   return `do $fin$
 declare v_n int; v_run uuid;
 begin
   select count(*) into v_n from public.check_runs where scope = 'bund' and finished_at is null;
-  if v_n <> 1 then raise exception 'Bundesprüfung: genau ein offener Lauf im Bereich bund erwartet, gefunden: %', v_n; end if;
+  if v_n <> 1 then raise exception 'Wochenprüfung: genau ein offener Lauf im Bereich bund erwartet, gefunden: %', v_n; end if;
   select id into v_run from public.check_runs where scope = 'bund' and finished_at is null;
   perform public.finalize_norm_check(v_run);
   -- Sicherheitsnetz: Ein Notbremse-Platzhalter (kein 64-stelliger Hash) darf nie zur offenen Änderung werden.
   if exists (select 1 from public.norms
-              where source like 'gii:%' and pending_hash is not null
+              where pending_hash is not null
                 and pending_hash <> 'weggefallen' and pending_hash !~ '^[0-9a-f]{64}$') then
-    raise exception 'Bundesprüfung: Notbremse-Platzhalter wäre als Normtext übernommen worden. Abbruch, nichts geändert.';
+    raise exception 'Wochenprüfung: Notbremse-Platzhalter wäre als Normtext übernommen worden. Abbruch, nichts geändert.';
   end if;
 end $fin$;
 select json_build_object(
@@ -108,8 +110,7 @@ select json_build_object(
                                        'check_error', n.check_error, 'pending', n.pending_hash is not null, 'stale', n.stale)
                               order by n.source, n.ref)
                         from public.norms n
-                       where n.source like 'gii:%'
-                         and exists (select 1 from public.card_norms cn where cn.norm_id = n.id)
+                       where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)
                          and (n.check_status is distinct from 'ok' or n.pending_hash is not null or n.stale)), '[]'::json)
 ) as result;
 `
@@ -134,7 +135,7 @@ export function parseTargets(data) {
     if (!Array.isArray(t) || t.length !== 2 || typeof t[0] !== 'string' || typeof t[1] !== 'string') {
       throw new Error(`targets.json: Eintrag ${i + 1} ist kein [source, ref]`)
     }
-    if (!/^gii:[\w.-]+$/.test(t[0])) throw new Error(`targets.json: Eintrag ${i + 1} hat keine gii-Quelle („${t[0]}“)`)
+    if (!SOURCE.test(t[0])) throw new Error(`targets.json: Eintrag ${i + 1} hat keine bekannte Quelle („${t[0]}“)`)
     return { idx: i + 1, source: t[0], ref: t[1] }
   })
   const sum = md5(list.map((t) => `${t.source}|${t.ref}`).join('\n'))
@@ -263,7 +264,7 @@ export function phase1Sql(items, targetsMd5, { dry = false } = {}) {
   'by_source', (select json_object_agg(source, j order by source) from (
       select source, json_build_object(
         'targets', count(distinct idx),
-        'via_gii', count(distinct idx) filter (where via = 'gii'),
+        'via_source', count(distinct idx) filter (where via is not null and via <> 'neuris'),
         'via_neuris', count(distinct idx) filter (where via = 'neuris'),
         'not_reached', count(distinct idx) filter (where via is null),
         'hash_match', count(distinct idx) filter (where status = 'ok'),
@@ -276,7 +277,7 @@ export function phase1Sql(items, targetsMd5, { dry = false } = {}) {
                         from (select distinct on (idx) * from e where status <> 'ok' order by idx) x), '[]'::json)`
   const values = `d(idx, hash, kind, error, via) as (values\n${rows}\n)`
   if (dry) {
-    return `-- Bundesprüfung Phase 1, TROCKENLAUF: liest nur, schreibt nichts.
+    return `-- Wochenprüfung Phase 1, TROCKENLAUF: liest nur, schreibt nichts.
 with ${TARGETS},
 ${values},
 ${e}
@@ -286,7 +287,7 @@ ${summary}
 ) as result;
 `
   }
-  return `-- Bundesprüfung Phase 1: Ergebnisse ohne Normtexte.
+  return `-- Wochenprüfung Phase 1: Ergebnisse ohne Normtexte.
 ${OPEN_RUN_CHECK(targetsMd5)}with ${TARGETS},
 run as (select id from public.check_runs where scope = 'bund' and finished_at is null),
 ${values},
@@ -336,7 +337,7 @@ m as (select v.*, n.id as norm_id, n.text_hash
         from v join tg on tg.idx = v.idx join public.norms n on n.source = tg.source and n.ref = tg.ref
        where exists (select 1 from public.card_norms cn where cn.norm_id = n.id))`
   if (dry) {
-    return `-- Bundesprüfung Phase 2, TROCKENLAUF: liest nur, schreibt nichts.
+    return `-- Wochenprüfung Phase 2, TROCKENLAUF: liest nur, schreibt nichts.
 ${head}
 select json_build_object(
   'dry', true,
@@ -346,7 +347,7 @@ select json_build_object(
 ) as result;
 `
   }
-  return `-- Bundesprüfung Phase 2: Texte nur für abweichende Normen.
+  return `-- Wochenprüfung Phase 2: Texte nur für abweichende Normen.
 ${OPEN_RUN_CHECK(targetsMd5)}${head.replace(/^with /, 'with run as (select id from public.check_runs where scope = \'bund\' and finished_at is null),\n')},
 before as (
   select count(*) as n from public.norm_check_results r, run
@@ -408,6 +409,8 @@ async function main() {
     const count = (f) => items.filter(f).length
     console.log(
       `Gefunden ${count((i) => i.status === 'found')} (gesetze-im-internet.de ${count((i) => i.status === 'found' && i.via === 'gii')}, ` +
+        `gesetze-bayern.de ${count((i) => i.status === 'found' && i.via === 'bayern')}, EUR-Lex ${count((i) => i.status === 'found' && i.via === 'eu')}, ` +
+        `KBA ${count((i) => i.status === 'found' && i.via === 'kba')}, ` +
         `Ersatzquelle ${count((i) => i.via === 'neuris')}), fehlend ${count((i) => i.status === 'changed')}, ungeprüft ${count((i) => i.status === 'unchecked')}`,
     )
     written('state.json')

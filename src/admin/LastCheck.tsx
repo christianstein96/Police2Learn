@@ -1,25 +1,24 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
-import type { Card, CheckRun, CheckScope, ClaudeRun, Law, Norm } from '../lib/types';
+import type { Card, CheckRun, ClaudeRun, Law, Norm } from '../lib/types';
 
 const HOUR = 3_600_000;
-const RUN_LIMIT = 36 * HOUR;
-const UNCHECKED_LIMIT = 3 * 24 * HOUR;
+/** Wochenlauf sonntags 00:00 (Nachtrag 2026-12-28): Alarm erst, wenn ein Sonntagslauf ausgefallen ist. */
+const LIMIT_DAYS = 8;
+const RUN_LIMIT = LIMIT_DAYS * 24 * HOUR;
+const UNCHECKED_LIMIT = LIMIT_DAYS * 24 * HOUR;
 const SEVEN_DAY_NOTE = 'Quelle seit 7 Tagen nicht prüfbar';
 const ALARM = { color: '#b00020', fontWeight: 700 };
-
-const SCOPES: { scope: CheckScope; label: string; alarm: string }[] = [
-  { scope: 'nacht', label: 'Letzter Abgleich (nachts)', alarm: 'Abgleich seit über 36 Stunden nicht gelaufen' },
-  { scope: 'bund', label: 'Letzte Bundesprüfung', alarm: 'Bundesprüfung seit über 36 Stunden nicht gelaufen' },
-];
+/** Der wöchentliche Claude-Lauf über alle Quellen hat den Bereich 'bund' (Migration 0011). */
+const WEEKLY_SCOPE = 'bund';
 
 type NormRow = Pick<Norm, 'id' | 'ref' | 'law_id' | 'source' | 'check_status' | 'unchecked_since' | 'stale'>;
 type NotedCard = Pick<Card, 'id' | 'law_id' | 'front' | 'auto_fix_note'>;
 type LawRow = Pick<Law, 'id' | 'short_name' | 'auto_fix_note'>;
 
 interface Data {
-  runs: (CheckRun | null)[];
+  run: CheckRun | null;
   claude: ClaudeRun | null;
   unchecked: NormRow[];
   stale: NormRow[];
@@ -28,11 +27,11 @@ interface Data {
 }
 
 /** Nur abgeschlossene Läufe zählen: ein abgebrochener Lauf darf den Alarm nicht verdecken. */
-const latestRun = (scope: CheckScope) =>
+const latestRun = () =>
   supabase
     .from('check_runs')
     .select('scope, finished_at, ok, changed, unchecked, failed, error')
-    .eq('scope', scope)
+    .eq('scope', WEEKLY_SCOPE)
     .not('finished_at', 'is', null)
     .order('started_at', { ascending: false })
     .limit(1);
@@ -41,9 +40,8 @@ const NORM_COLUMNS = 'id, ref, law_id, source, check_status, unchecked_since, st
 
 async function fetchData(now: Date): Promise<Data> {
   const before = new Date(now.getTime() - UNCHECKED_LIMIT).toISOString();
-  const [night, federal, claude, old, stale, cards, laws] = await Promise.all([
-    latestRun('nacht'),
-    latestRun('bund'),
+  const [weekly, claude, old, stale, cards, laws] = await Promise.all([
+    latestRun(),
     supabase
       .from('claude_runs')
       .select('ran_at, cards_fixed, cards_released, reports_unfounded, cards_noted, laws_built')
@@ -54,12 +52,12 @@ async function fetchData(now: Date): Promise<Data> {
     supabase.from('cards').select('id, law_id, front, auto_fix_note').not('auto_fix_note', 'is', null),
     supabase.from('laws').select('id, short_name, auto_fix_note'),
   ]);
-  const failed = [night, federal, claude, old, stale, cards, laws].find((r) => r.error);
+  const failed = [weekly, claude, old, stale, cards, laws].find((r) => r.error);
   if (failed) throw failed.error;
   const staleRows = (stale.data ?? []) as NormRow[];
   const unchecked = new Map([...((old.data ?? []) as NormRow[]), ...staleRows].map((n) => [n.id, n]));
   return {
-    runs: [night, federal].map((r) => (r.data?.[0] ?? null) as CheckRun | null),
+    run: (weekly.data?.[0] ?? null) as CheckRun | null,
     claude: (claude.data?.[0] ?? null) as ClaudeRun | null,
     unchecked: [...unchecked.values()],
     stale: staleRows,
@@ -69,14 +67,12 @@ async function fetchData(now: Date): Promise<Data> {
 }
 
 /**
- * Das Sicherheitsnetz des Nachtlaufs setzt stale, ohne check_status zu ändern. Solche Normen hat der
- * letzte Lauf ihres Bereichs als ok gezählt: sie zählen hier als ungeprüft.
+ * Das tägliche Sicherheitsnetz (norm_safety_net) setzt stale, ohne check_status zu ändern. Solche Normen hat
+ * der letzte Lauf als ok gezählt: sie zählen hier als ungeprüft.
  */
 function counters(run: CheckRun, stale: NormRow[]) {
-  const inScope = stale.filter(
-    (n) => n.check_status === 'ok' && n.source.startsWith('gii:') === (run.scope === 'bund'),
-  );
-  const shift = Math.min(inScope.length, run.ok ?? 0);
+  const staleOk = stale.filter((n) => n.check_status === 'ok');
+  const shift = Math.min(staleOk.length, run.ok ?? 0);
   return `ok ${(run.ok ?? 0) - shift} · geändert ${run.changed ?? 0} · ungeprüft ${(run.unchecked ?? 0) + shift}`;
 }
 
@@ -130,27 +126,24 @@ export default function LastCheck({ now }: { now?: Date }) {
     const notedLaws = data.laws.filter((l) => l.auto_fix_note);
     body = (
       <>
-        {SCOPES.map(({ scope, label, alarm }, i) => {
-          const run = data.runs[i];
-          return (
-            <div key={scope}>
-              <p>{`${label}: ${run?.finished_at ? dateTime(run.finished_at) : 'noch nie'}`}</p>
-              {run && <p>{counters(run, data.stale)}</p>}
-              {run?.failed && <p role="alert" style={ALARM}>{run.error ?? 'Lauf fehlgeschlagen'}</p>}
-              {overdue(run?.finished_at) && <p role="alert" style={ALARM}>{alarm}</p>}
-            </div>
-          );
-        })}
+        <div>
+          <p>{`Letzter Abgleich (wöchentlich): ${data.run?.finished_at ? dateTime(data.run.finished_at) : 'noch nie'}`}</p>
+          {data.run && <p>{counters(data.run, data.stale)}</p>}
+          {data.run?.failed && <p role="alert" style={ALARM}>{data.run.error ?? 'Lauf fehlgeschlagen'}</p>}
+          {overdue(data.run?.finished_at) && (
+            <p role="alert" style={ALARM}>{`Abgleich seit über ${LIMIT_DAYS} Tagen nicht gelaufen`}</p>
+          )}
+        </div>
 
         <p>{`Letzte Claude-Sitzung: ${data.claude ? dateTime(data.claude.ran_at) : 'noch nie'}`}</p>
         {data.claude && <p>{claudeSummary(data.claude)}</p>}
         {overdue(data.claude?.ran_at) && (
-          <p role="alert" style={ALARM}>Claude-Sitzung seit über 36 Stunden nicht gelaufen</p>
+          <p role="alert" style={ALARM}>{`Claude-Sitzung seit über ${LIMIT_DAYS} Tagen nicht gelaufen`}</p>
         )}
 
         {data.unchecked.length > 0 && (
           <div>
-            <h3>Seit über 3 Tagen ungeprüft</h3>
+            <h3>{`Seit über ${LIMIT_DAYS} Tagen ungeprüft`}</h3>
             <ul>
               {data.unchecked.map((n) => (
                 <li key={n.id}>{`${n.ref} (${lawName.get(n.law_id) ?? 'unbekanntes Gesetz'})`}</li>

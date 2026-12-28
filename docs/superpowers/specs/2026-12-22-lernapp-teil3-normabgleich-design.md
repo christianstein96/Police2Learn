@@ -264,3 +264,14 @@ Entscheidung des Auftraggebers (2026-12-28): Der Abgleich läuft nur noch **einm
 2. **Supabase prüft nicht mehr selbst:** Die Cron-Aufträge `norm-check-start` und `norm-check-finalize` werden deaktiviert, nicht gelöscht. Die Edge Function bleibt bereitgestellt, wird aber nicht mehr aufgerufen.
 3. **Sicherung:** Ein täglicher pg_cron-Auftrag ohne Webabruf blendet die Karten einer Norm aus, die länger als **8 Tage** nicht geprüft wurde (ein Sonntagslauf ist ausgefallen). Der nächste erfolgreiche Lauf gibt sie wie bisher frei.
 4. **Box „Letzte Prüfung“:** eine Zeile „Letzter Abgleich (wöchentlich)“; Alarm, wenn der letzte Abgleich oder die letzte Claude-Sitzung länger als **8 Tage** zurückliegt. Die Liste der ungeprüften Normen richtet sich nach derselben Frist.
+
+**Umsetzung (Migration 0011, Entscheidungen von Claude):**
+- Der Bereich `bund` in `check_runs` bleibt und heißt jetzt „Claude-Lauf, alle Quellen“ (eine Änderung der
+  check-Bedingung bräuchte ein `alter … drop`). `finalize_norm_check` bewertet in diesem Bereich jede Norm mit
+  Karte; Notbremse, Wegfall, offene Änderung, 7-Tage-Regel und Freigabe gelten unverändert für alle Quellen.
+- Das Sicherheitsnetz des Nachtlaufs für Bundesnormen entfällt. Ersatz ist `norm_safety_net()` (pg_cron
+  `norm-safety-net`, täglich 01:30 UTC) mit dem bisherigen Vermerk „Quelle seit 7 Tagen nicht prüfbar“, damit
+  `norm_release_cards` die Karten nach dem nächsten erfolgreichen Lauf wieder freigibt. Karten mit dem Vermerk
+  „Vom Admin ausgeblendet“ fasst es nie an.
+- `staleCandidates` enthält nur noch Normen mit `check_error = 'Notbremse'` (alle Quellen): Schritt 0 hat alle
+  übrigen Normen gerade mit Wiederholungen abgefragt; ein zweiter Einzelabruf brächte nichts und kostete Kontingent.

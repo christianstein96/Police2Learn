@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Holt Normtexte für die tägliche Claude-Sitzung (staleCandidates, Nachfolgenormen) in eine Datei, aus der
+// Holt Normtexte für die wöchentliche Claude-Sitzung (staleCandidates, Nachfolgenormen) in eine Datei, aus der
 // tools/daily/sql.mjs sie für manual_check bzw. norm_upsert liest (`from`). So wird kein Normtext abgetippt.
 //   node tools/daily/norm-fetch.mjs <ziele.json> <ausgabe.json> [--deadline-min N]
 // ziele.json: [{"source": "bayern:BayPAG", "ref": "Art. 13 PAG"}, …]

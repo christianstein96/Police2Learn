@@ -77,61 +77,66 @@ describe('LastCheck', () => {
     };
   });
 
-  it('shows the latest finished run of each scope with date and counters', async () => {
+  it('shows one line for the latest finished weekly run with date and counters', async () => {
     h.tables.check_runs.push(
-      run('nacht', 34, { ok: 1 }),
       run('bund', 31, { ok: 2 }),
-      run('nacht', 1, { finished_at: null, ok: null, changed: null, unchecked: null }),
+      run('bund', 1, { finished_at: null, ok: null, changed: null, unchecked: null }),
+      run('nacht', 2, { ok: 1 }),
     );
     view();
-    expect(await screen.findByText(`Letzter Abgleich (nachts): ${shown(ago(10))}`)).toBeInTheDocument();
-    expect(screen.getByText('ok 270 · geändert 1 · ungeprüft 2')).toBeInTheDocument();
-    expect(screen.getByText(`Letzte Bundesprüfung: ${shown(ago(7))}`)).toBeInTheDocument();
+    expect(await screen.findByText(`Letzter Abgleich (wöchentlich): ${shown(ago(7))}`)).toBeInTheDocument();
     expect(screen.getByText('ok 180 · geändert 0 · ungeprüft 3')).toBeInTheDocument();
+    expect(screen.queryByText(/nachts|Bundesprüfung/)).not.toBeInTheDocument();
+    expect(screen.queryByText('ok 270 · geändert 1 · ungeprüft 2')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
-  it.each([
-    ['nacht', 'Abgleich seit über 36 Stunden nicht gelaufen'],
-    ['bund', 'Bundesprüfung seit über 36 Stunden nicht gelaufen'],
-  ] as const)('alarms when the %s run is older than 36 hours', async (scope, text) => {
-    h.tables.check_runs = [run('nacht', 10), run('bund', 7)].map((r) => (r.scope === scope ? run(scope, 37) : r));
+  it('does not alarm within 8 days (a weekly run is 7 days apart)', async () => {
+    h.tables.check_runs = [run('bund', 7 * 24 + 23)];
+    h.tables.claude_runs = [claude(7 * 24 + 23)];
     view();
-    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+    await screen.findByText(`Letzter Abgleich (wöchentlich): ${shown(ago(7 * 24 + 23))}`);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('alarms when the weekly run is older than 8 days', async () => {
+    h.tables.check_runs = [run('nacht', 1), run('bund', 8 * 24 + 1)];
+    view();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Abgleich seit über 8 Tagen nicht gelaufen');
     expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
-  it('alarms when the Claude session is older than 36 hours', async () => {
-    h.tables.claude_runs = [claude(37)];
+  it('alarms when the Claude session is older than 8 days', async () => {
+    h.tables.claude_runs = [claude(8 * 24 + 1)];
     view();
-    expect(await screen.findByRole('alert')).toHaveTextContent('Claude-Sitzung seit über 36 Stunden nicht gelaufen');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Claude-Sitzung seit über 8 Tagen nicht gelaufen');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
-  it('alarms for all three when nothing has run', async () => {
+  it('alarms for both when nothing has run', async () => {
     h.tables.check_runs = [];
     h.tables.claude_runs = [];
     view();
-    await screen.findByText('Letzter Abgleich (nachts): noch nie');
+    await screen.findByText('Letzter Abgleich (wöchentlich): noch nie');
     expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual([
-      'Abgleich seit über 36 Stunden nicht gelaufen',
-      'Bundesprüfung seit über 36 Stunden nicht gelaufen',
-      'Claude-Sitzung seit über 36 Stunden nicht gelaufen',
+      'Abgleich seit über 8 Tagen nicht gelaufen',
+      'Claude-Sitzung seit über 8 Tagen nicht gelaufen',
     ]);
   });
 
   it('shows the error of a failed run', async () => {
-    h.tables.check_runs[0] = run('nacht', 10, { failed: true, error: 'Notbremse: 12 von 90 geprüften Normen geändert' });
+    h.tables.check_runs[1] = run('bund', 7, { failed: true, error: 'Notbremse: 12 von 90 geprüften Normen geändert' });
     view();
     expect(await screen.findByRole('alert')).toHaveTextContent('Notbremse: 12 von 90 geprüften Normen geändert');
   });
 
-  it('lists norms unchecked for more than 3 days with law and reference', async () => {
+  it('lists norms unchecked for more than 8 days with law and reference', async () => {
     h.tables.norms = [
-      norm('n1', 'Art. 13 PAG', { check_status: 'unchecked', unchecked_since: ago(4 * 24) }),
-      norm('n2', 'Art. 14 PAG', { check_status: 'unchecked', unchecked_since: ago(2 * 24) }),
+      norm('n1', 'Art. 13 PAG', { check_status: 'unchecked', unchecked_since: ago(9 * 24) }),
+      norm('n2', 'Art. 14 PAG', { check_status: 'unchecked', unchecked_since: ago(5 * 24) }),
     ];
     view();
-    const list = await section('Seit über 3 Tagen ungeprüft');
+    const list = await section('Seit über 8 Tagen ungeprüft');
     expect(within(list).getByText('Art. 13 PAG (PAG)')).toBeInTheDocument();
     expect(within(list).queryByText(/Art\. 14/)).not.toBeInTheDocument();
   });
@@ -142,20 +147,20 @@ describe('LastCheck', () => {
       norm('n2', '§ 2 StVO', { source: 'gii:stvo_2013', stale: true, check_status: 'unchecked', unchecked_since: ago(9 * 24) }),
     ];
     view();
-    const list = await section('Seit über 3 Tagen ungeprüft');
+    const list = await section('Seit über 8 Tagen ungeprüft');
     expect(within(list).getByText('§ 1 StVO (PAG)')).toBeInTheDocument();
     expect(within(list).getAllByRole('listitem')).toHaveLength(2);
   });
 
-  it('counts a stale norm with status ok as unchecked, not as ok, in its scope only', async () => {
+  it('counts a stale norm with status ok as unchecked, not as ok, from every source', async () => {
     h.tables.norms = [
       norm('n1', '§ 1 StVO', { source: 'gii:stvo_2013', stale: true }),
+      norm('n3', 'Art. 13 PAG', { source: 'bayern:BayPAG', stale: true }),
       // schon als ungeprüft gezählt: keine zweite Verschiebung
       norm('n2', '§ 2 StVO', { source: 'gii:stvo_2013', stale: true, check_status: 'unchecked' }),
     ];
     view();
-    expect(await screen.findByText('ok 179 · geändert 0 · ungeprüft 4')).toBeInTheDocument();
-    expect(screen.getByText('ok 270 · geändert 1 · ungeprüft 2')).toBeInTheDocument();
+    expect(await screen.findByText('ok 178 · geändert 0 · ungeprüft 5')).toBeInTheDocument();
   });
 
   it('summarises the last Claude session from its counters', async () => {

@@ -138,7 +138,7 @@ describe('Admin', () => {
   });
 
   // R16: Ein vom Admin ausgeblendeter Speicherstand trägt den Vermerk, damit ihn weder die nächtliche Prüfung
-  // noch die tägliche Sitzung wieder freischaltet.
+  // noch die wöchentliche Claude-Sitzung wieder freischaltet.
   it.each(['hidden_law_change', 'hidden_report'])('sets the admin note when a card is saved as %s', async (status) => {
     h.tables.cards[0].status = status;
     renderAdmin('/admin/karte/c1');

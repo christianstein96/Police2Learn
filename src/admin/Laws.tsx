@@ -5,7 +5,7 @@ import type { Category, Law } from '../lib/types';
 
 const PAGE = 1000;
 const DUPLICATE = 'Gibt es schon';
-const PENDING_TEXT = 'Karten werden bei der nächsten täglichen Aktualisierung erstellt';
+const PENDING_TEXT = 'Karten werden bei der nächsten wöchentlichen Aktualisierung (sonntags) erstellt';
 
 export default function Laws() {
   const [categories, setCategories] = useState<Category[]>([]);

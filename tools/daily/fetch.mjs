@@ -1,4 +1,4 @@
-// Abruf amtlicher Normtexte für die tägliche Claude-Sitzung: gesetze-im-internet.de antwortet nur zeitweise
+// Abruf amtlicher Normtexte für die wöchentliche Claude-Sitzung: gesetze-im-internet.de antwortet nur zeitweise
 // (etwa 30–50 % der Downloads gelingen). Deshalb je Quelle wiederholen, bis zu 20 Minuten; danach für die fünf
 // Gesetze aus NEURIS_LAWS die Ersatzquelle rechtsinformationen.bund.de.
 // Node: nur mit NODE_USE_ENV_PROXY=1 (sonst geht fetch nicht über den Proxy).
