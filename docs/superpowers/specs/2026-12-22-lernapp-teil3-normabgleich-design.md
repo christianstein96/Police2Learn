@@ -255,3 +255,12 @@ nur die Normen seines Bereichs.
 - **Edge Function:** Sie bleibt unverändert fähig, `gii:*` abzurufen. Der Zeitplan schickt diese Quellen
   nur nicht mehr an sie. Wird gesetze-im-internet.de für Supabase wieder erreichbar, genügt eine Änderung
   im Zeitplan.
+
+## Nachtrag 2026-12-28: ein wöchentlicher Abgleich für alle Quellen
+
+Entscheidung des Auftraggebers (2026-12-28): Der Abgleich läuft nur noch **einmal pro Woche, sonntags 00:00 Uhr (Europe/Berlin)**, und **alle Quellen an einem Ort gleichzeitig**: Grund ist das Nutzungskontingent (Claude Pro, keine Zusatzkosten). Weil gesetze-im-internet.de weder von Supabase noch von GitHub Actions erreichbar ist (getestet 2026-12-28), ist dieser Ort die geplante Claude-Sitzung, Modell Sonnet.
+
+1. **Wochenlauf:** Die Claude-Sitzung prüft sonntags alle Normen aller Quellen (gii, bayern, eu, kba; NeuRIS-Ersatz wie bisher) in einem Prüflauf und arbeitet danach wie bisher Änderungen, Meldungen und neue Gesetze ab.
+2. **Supabase prüft nicht mehr selbst:** Die Cron-Aufträge `norm-check-start` und `norm-check-finalize` werden deaktiviert, nicht gelöscht. Die Edge Function bleibt bereitgestellt, wird aber nicht mehr aufgerufen.
+3. **Sicherung:** Ein täglicher pg_cron-Auftrag ohne Webabruf blendet die Karten einer Norm aus, die länger als **8 Tage** nicht geprüft wurde (ein Sonntagslauf ist ausgefallen). Der nächste erfolgreiche Lauf gibt sie wie bisher frei.
+4. **Box „Letzte Prüfung“:** eine Zeile „Letzter Abgleich (wöchentlich)“; Alarm, wenn der letzte Abgleich oder die letzte Claude-Sitzung länger als **8 Tage** zurückliegt. Die Liste der ungeprüften Normen richtet sich nach derselben Frist.
