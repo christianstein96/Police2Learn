@@ -139,7 +139,10 @@ oder Normen ändert, kannst du die Arbeitsliste erneut ausführen, um den Stand 
 
 ## Schritt 2: Nichts zu tun?
 
-Sind alle vier Listen leer: weiter mit **Schritt 7 (Nachabruf)**, dann Schritt 9 (Bilanz). Die Bilanz lautet dann
+Sind alle vier Listen leer: Schritte 3 bis 6 entfallen, weiter mit **Schritt 7 (Nachabruf)**, dann **Schritt 8**
+(Folgen des Nachabrufs) und Schritt 9 (Bilanz). Hat der Nachabruf Normen geändert, als fehlend gemeldet oder gebremst,
+arbeitest du sie in Schritt 8 in derselben Sitzung ab (Schritte 3 bis 5); die Bilanz nennt dann den Endstand und die
+Arbeit aus Schritt 8, nicht „Nichts zu tun“. Nur wenn auch Schritt 8 nichts zu tun hatte, lautet die Bilanz
 `{"op": "claude_run", "cards_fixed": 0, "cards_released": 0, "reports_unfounded": 0, "cards_noted": 0, "laws_built": 0, "summary": "Nichts zu tun"}`
 (an `summary` hängst du das Endergebnis der Wochenprüfung samt Nachabruf an, z. B. „Nichts zu tun. Wochenprüfung:
 274 ok; Nachabruf: 45 von 45 erreicht“). Sonst weiter mit Schritt 3.
@@ -255,13 +258,20 @@ gesetze-im-internet.de ohne Ersatzquelle), werden am Ende derselben Sitzung **ge
 Ohne das würde ein zweiter Ausfall in der Folgewoche das 8-Tage-Netz auslösen. Nur nach einem Schritt 0, der mit
 `finalize.sql` abgeschlossen wurde (sonst entfällt der Nachabruf; in der Bilanz vermerken).
 
-1. `node tools/daily/federal-check.mjs retry` **im Hintergrund starten** (`run_in_background: true`, Timeout z. B.
-   3 600 000 ms), ohne `sleep`-Abfragen. Das Skript nimmt aus `content/daily/bund/state.json` die Normen mit Status
+1. `node tools/daily/federal-check.mjs retry` **immer im Hintergrund starten**, mit `run_in_background: true` und
+   `timeout: 3600000` (fest; deckt den ungünstigsten Fall von etwa 45 Minuten ab), ohne `sleep`-Abfragen. **Nie im
+   Vordergrund** (dort bricht er nach spätestens 10 Minuten ab). Wird der Befehl trotzdem abgebrochen (Timeout,
+   kein `retry1.sql` geschrieben): **keinen zweiten `retry` starten**, die Normen bleiben ungeprüft; in der Bilanz
+   vermerken („Nachabruf abgebrochen: …“) und weiter mit Schritt 9. Das Skript nimmt aus `content/daily/bund/state.json` die Normen mit Status
    `unchecked`, wartet, bis seit dem ersten Abruf mindestens 15 Minuten vergangen sind, und ruft sie mit denselben
    Wiederholungen (bis zu 20 Minuten je Quelle, Ersatzquelle wie in Schritt 0) erneut ab. Meldet es „Keine
    ungeprüften Normen: kein Nachabruf nötig“: weiter mit Schritt 9. Meldet es „schon gelaufen“: nicht umgehen,
    weiter mit Schritt 9 (genau einmal je Lauf).
-2. `content/daily/bund/retry1.sql` lesen und ausführen. Prüfe `run_ok` true. Die Datenbank wertet nur Normen aus,
+2. `content/daily/bund/retry1.sql` lesen und ausführen. Prüfe `run_ok` true. **Ist `run_ok` false** oder bricht
+   `retry1.sql`, `retry2.sql` oder später `finalize-retry.sql` mit einem Fehler ab (z. B. „keine ungeprüften Normen
+   (mehr)“ oder Platzhalterprüfung): Der Block ist atomar, es wurde **nichts geändert**; die Normen bleiben
+   ungeprüft. Nicht wiederholen und nichts von Hand nachbessern, sondern das Problem in der Bilanz vermerken und
+   weiter mit Schritt 9. Sonst: Die Datenbank wertet nur Normen aus,
    die genau dieser Lauf als ungeprüft gesetzt hat (`not_eligible` nennt die übrigen; Notbremse-Normen gehören zu
    Schritt 3). **Notbremse** (`brake` true): kein Teil 2, direkt 4. **Sonst**, wenn `need_text` nicht leer ist:
 3. `node tools/daily/federal-check.mjs retry2 <Nummern aus need_text>`, dann `content/daily/bund/retry2.sql` lesen

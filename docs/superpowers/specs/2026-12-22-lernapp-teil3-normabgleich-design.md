@@ -282,3 +282,5 @@ frühestens 15 Minuten nach dem ersten Abruf, genau einmal die Normen erneut ab,
 hat (`federal-check.mjs retry`). `finalize_norm_retry` wertet sie mit denselben Regeln wie `finalize_norm_check` aus
 (gemeinsame Einordnung `norm_check_eval`), Notbremse über den ganzen Lauf, und schreibt die Zähler des Laufs fort.
 Geänderte oder weggefallene Normen arbeitet die Sitzung danach in derselben Sitzung ab.
+Die Notbremse im Nachabruf rechnet mit einem angenäherten Nenner (Zähler des Laufs plus neu erreichte Normen) und kann
+daher früher auslösen als im ersten Durchgang; das ist die sichere Richtung (mehr Normen zur Prüfung in Schritt 3).
