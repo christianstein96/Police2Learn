@@ -1,4 +1,5 @@
-import { hashNormText } from './norm-text.mjs'
+import { createHash } from 'node:crypto'
+import { hashNormText, normalizeNormText } from './norm-text.mjs'
 import { SOURCES, sourceForLaw } from './sources.mjs'
 
 /** Quellkennung wie in norms.source (siehe sourceForLaw). */
@@ -21,6 +22,28 @@ const PLACEHOLDER_FRONT = 'Testkarte – wird ersetzt'
 const LOAD_LOCK_MESSAGE = 'Ladesperre: Gesetz hat bereits Karten, Laden nur für Gesetze ohne Karten: '
 const NORM_EXISTS_MESSAGE = 'Norm existiert mit anderem Text oder anderer Quelle: Änderungen nur über apply_manual_check'
 const CARD_EXISTS_MESSAGE = 'Anhängen abgebrochen: Karte existiert bereits mit gleicher Vorderseite im Gesetz '
+const NORM_HASH_MESSAGE = 'Anhängen abgebrochen: Normtext passt nicht zum text_hash (SQL unverändert übergeben?)'
+const CARDS_SUM_MESSAGE = 'Anhängen abgebrochen: Prüfsumme der Karten passt nicht (SQL unverändert übergeben?)'
+// Trennzeichen der Kartenprüfsumme (ASCII Unit/Record/Group Separator); in Kartentexten verboten.
+const US = String.fromCharCode(31)
+const RS = String.fromCharCode(30)
+const GS = String.fromCharCode(29)
+const CONTROL = /[\u0000-\u001f]/
+/** Byteweise Ordnung wie `collate "C"` in Postgres (UTF-8-Bytes). */
+const byteOrder = (a, b) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+
+/**
+ * Prüfsumme über alle Karten in Dateireihenfolge: je Karte kind, front, back, explanation, norm_ref und die
+ * Normen (eindeutig, byteweise sortiert), getrennt durch US/RS/GS; sha256 hex über UTF-8. Das Anhänge-SQL
+ * berechnet denselben Wert aus den eingefügten Zeilen (samt card_norms) und bricht bei Abweichung ab.
+ */
+export function cardsChecksum(cards) {
+  const s = cards
+    .map((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, [...new Set(c.norms)].sort(byteOrder).join(RS)].join(US))
+    .join(GS)
+  return createHash('sha256').update(s, 'utf8').digest('hex')
+}
+
 /** Kartenanzahl einer Datei: Neuaufbau eines Gesetzes 20–30, Anhängen an ein Gesetz mit Karten 1–150. */
 const CARD_COUNT = { load: [20, 30], append: [1, 150] }
 const isText = (v) => typeof v === 'string' && v.trim() !== ''
@@ -204,6 +227,16 @@ export function normSource(law, norm, lawSource) {
  */
 export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
   if (rebuild && append) throw new Error('append und rebuild schließen sich aus')
+  if (append) {
+    for (const n of data.norms ?? []) {
+      if (normalizeNormText(n.text) !== n.text) throw new Error(`${n.ref}: Normtext ist nicht normalisiert`)
+    }
+    for (const c of data.cards ?? []) {
+      for (const v of [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]) {
+        if (CONTROL.test(String(v))) throw new Error(`Karte „${c.front}“: Steuerzeichen im Text`)
+      }
+    }
+  }
   const norms = data.norms ?? []
   const cards = data.cards ?? []
   const texts = [
@@ -214,13 +247,15 @@ export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
     LOAD_LOCK_MESSAGE + data.law,
     NORM_EXISTS_MESSAGE,
     CARD_EXISTS_MESSAGE + data.law,
+    NORM_HASH_MESSAGE,
+    CARDS_SUM_MESSAGE,
   ].map(String)
   const t = pickTag(texts, 'c')
   const q = (s) => `${t}${s}${t}`
   const lawSel = `(select id from public.laws where short_name = ${q(data.law)})`
 
   const out = []
-  out.push('declare v_law uuid; v_card uuid;')
+  out.push(append ? "declare v_law uuid; v_card uuid; v_ids uuid[] := '{}';" : 'declare v_law uuid; v_card uuid;')
   out.push('begin')
   out.push(`  select id into v_law from public.laws where short_name = ${q(data.law)};`)
   out.push(`  if v_law is null then raise exception ${q('Gesetz fehlt in public.laws: ' + data.law)}; end if;`)
@@ -257,6 +292,12 @@ export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
       '             join public.norms n on n.law_id = v_law and n.ref = v.ref',
       `            where n.text_hash <> v.h or n.source <> v.s) then raise exception ${q(NORM_EXISTS_MESSAGE)}; end if;`,
     )
+    if (append) {
+      // T4: Ein Übertragungsfehler im Normtext fällt auf, weil der gespeicherte Text nicht mehr zum Hash passt.
+      out.push(
+        `  if exists (select 1 from public.norms n where n.law_id = v_law and n.ref = any (array[${norms.map((n) => q(n.ref)).join(', ')}]::text[]) and encode(sha256(convert_to(n.text, 'UTF8')), 'hex') <> n.text_hash) then raise exception ${q(NORM_HASH_MESSAGE)}; end if;`,
+      )
+    }
   }
   // 3. + 4. Karten und Verknüpfungen
   for (const c of cards) {
@@ -265,6 +306,17 @@ export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
     )
     out.push(
       `  insert into public.card_norms (card_id, norm_id) select v_card, id from public.norms where law_id = v_law and ref = any (array[${c.norms.map(q).join(', ')}]::text[]);`,
+    )
+    if (append) out.push('  v_ids := v_ids || v_card;')
+  }
+  if (append && cards.length > 0) {
+    // T4: Prüfsumme über die eingefügten Karten samt verknüpften Normen, wie cardsChecksum sie berechnet.
+    out.push(
+      '  if (select encode(sha256(convert_to(string_agg(concat_ws(chr(31), c.kind, c.front, c.back, c.explanation, c.norm_ref,',
+      "             coalesce((select string_agg(n.ref, chr(30) order by n.ref collate \"C\") from public.card_norms cn join public.norms n on n.id = cn.norm_id where cn.card_id = c.id), '')),",
+      "           chr(29) order by o.ord), 'UTF8')), 'hex')",
+      '        from unnest(v_ids) with ordinality o(id, ord) join public.cards c on c.id = o.id)',
+      `     is distinct from '${cardsChecksum(cards)}' then raise exception ${q(CARDS_SUM_MESSAGE)}; end if;`,
     )
   }
   // 5. Gesetz sichtbar machen (vom Admin angelegte Gesetze stehen auf pending_generation); beim Anhängen nicht

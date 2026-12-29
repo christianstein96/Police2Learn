@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { buildLoadBlock, buildLoadSql, mergeNormsFile, resolveLawSource, validateLawFile } from './cards.mjs'
+import { buildLoadBlock, buildLoadSql, cardsChecksum, mergeNormsFile, resolveLawSource, validateLawFile } from './cards.mjs'
 import { hashNormText } from './norm-text.mjs'
 
 const TEXT = 'Wer eine fremde bewegliche Sache einem anderen wegnimmt, um sie sich rechtswidrig zuzueignen, wird bestraft.'
@@ -306,5 +306,49 @@ describe('Anhängen an ein Gesetz mit Karten (append)', () => {
   })
   it('append und rebuild schließen sich aus', () => {
     expect(() => buildLoadSql(many(), { append: true, rebuild: true })).toThrow(/append/)
+  })
+})
+
+describe('Anhängen: Prüfsummen gegen Übertragungsfehler (T4)', () => {
+  const many = () => make({ n: 40, falls: 12 })
+  it('prüft nach dem Einfügen jeden Normtext per sha256 gegen seinen text_hash', () => {
+    const sql = buildLoadSql(many(), { append: true })
+    const check = sql.indexOf("encode(sha256(convert_to(n.text, 'UTF8')), 'hex') <> n.text_hash")
+    expect(check).toBeGreaterThan(sql.indexOf('insert into public.norms'))
+    expect(sql).toMatch(/where n\.law_id = v_law and n\.ref = any \(array\[\$c\$§ 242 StGB\$c\$\]::text\[\]\) and encode\(sha256\(convert_to\(n\.text, 'UTF8'\)\), 'hex'\) <> n\.text_hash\) then raise exception/)
+  })
+  it('vergleicht eine in SQL berechnete Prüfsumme über alle eingefügten Karten mit der des Generators', () => {
+    const d = many()
+    const sql = buildLoadSql(d, { append: true })
+    const sum = cardsChecksum(d.cards)
+    expect(sum).toMatch(/^[0-9a-f]{64}$/)
+    expect(sql).toContain(`is distinct from '${sum}' then raise exception`)
+    expect(sql.match(/v_ids := v_ids \|\| v_card;/g)).toHaveLength(40)
+    expect(sql.indexOf(`'${sum}'`)).toBeGreaterThan(sql.lastIndexOf('insert into public.card_norms'))
+    expect(sql).toContain('from unnest(v_ids) with ordinality')
+    expect(sql).toContain('collate "C"')
+    expect(sql).not.toMatch(/\bdelete\b|\btruncate\b|\bdrop\s|\balter\s|\bupdate\b/i)
+  })
+  it('cardsChecksum hängt von Inhalt, Reihenfolge und Normliste ab, nicht von der Reihenfolge der Normen einer Karte', () => {
+    const a = many().cards
+    const base = cardsChecksum(a)
+    const changed = structuredClone(a)
+    changed[3].back += ' '
+    expect(cardsChecksum(changed)).not.toBe(base)
+    expect(cardsChecksum([a[1], a[0], ...a.slice(2)])).not.toBe(base)
+    const withNorm = structuredClone(a)
+    withNorm[0].norms = ['§ 242 StGB', '§ 243 StGB']
+    const reversed = structuredClone(withNorm)
+    reversed[0].norms = ['§ 243 StGB', '§ 242 StGB']
+    expect(cardsChecksum(withNorm)).not.toBe(base)
+    expect(cardsChecksum(reversed)).toBe(cardsChecksum(withNorm))
+  })
+  it('lehnt beim Anhängen nicht normalisierte Normtexte und Steuerzeichen in Karten ab', () => {
+    const d = many()
+    d.norms[0].text = TEXT + '  '
+    expect(() => buildLoadSql(d, { append: true })).toThrow(/normalisiert/)
+    const e = many()
+    e.cards[0].back = 'a\u001fb'
+    expect(() => buildLoadSql(e, { append: true })).toThrow(/Steuerzeichen/)
   })
 })

@@ -6,7 +6,10 @@
 // Neuaufbau durch den Admin, nie in der täglichen Sitzung) ersetzt vorhandene Karten samt Lernstand.
 // `--append` hängt die Karten aus content/<file>.json (z. B. "stvo-zeichen": Dateiname des Gesetzes, optional mit
 // „-<zusatz>“) an ein Gesetz mit Karten an: 1–150 Karten, keine Ladesperre, nichts wird gelöscht oder geändert;
-// eine schon vorhandene Vorderseite bricht das Laden ab. Neue Normen wie sonst nur neu (M5).
+// eine schon vorhandene Vorderseite bricht das Laden ab. Neue Normen wie sonst nur neu (M5). Hat die Kartendatei keine
+// `norms`, kommen sie beim Anhängen aus content/<gesetz>.norms.json (Dateiname des Gesetzes, z. B. stvo.norms.json),
+// nicht aus content/<file>.norms.json. Das SQL prüft nach dem Einfügen jeden Normtext per sha256 gegen seinen
+// text_hash und eine Prüfsumme über alle eingefügten Karten samt Normen (cardsChecksum); bei Abweichung Abbruch.
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { buildLoadSql, mergeNormsFile, validateLawFile } from './cards.mjs'
