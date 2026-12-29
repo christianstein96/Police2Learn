@@ -1,5 +1,5 @@
--- Tests für 0007_normabgleich, 0007a, 0007b, 0010 und 0011 (finalize_norm_check, apply_manual_check, take_over_norm,
--- start_federal_check, norm_safety_net) sowie 0008 (run_norm_check).
+-- Tests für 0007_normabgleich, 0007a, 0007b, 0010, 0011 und 0012 (finalize_norm_check, apply_manual_check,
+-- take_over_norm, start_federal_check, norm_safety_net, finalize_norm_retry) sowie 0008 (run_norm_check).
 -- Ausführen per execute_sql als Ganzes. Alles läuft in einer Transaktion und wird zurückgerollt.
 -- Jede Abweichung bricht mit 'FAIL: …' ab. Erfolg = Ergebniszeile 'NORMABGLEICH OK (rolled back)'.
 --
@@ -675,6 +675,142 @@ begin
   select count(*) into n from public.norms where id in (nb2, nb3, nb5, ns1) and not stale and check_status = 'ok' and unchecked_since is null;
   if n <> 4 then raise exception 'FAIL B-f: % of 4 norms ok', n; end if;
   if pg_temp.card_status(ca1) <> 'hidden_law_change' then raise exception 'FAIL B-f: admin-hidden card released'; end if;
+
+  -- =========================================================================
+  -- 0012: Nachabruf ungeprüfter Normen im selben Claude-Lauf (finalize_norm_retry)
+  -- =========================================================================
+  declare
+    r1 uuid; r2 uuid; r3 uuid; r4 uuid; r5 uuid; r6 uuid; r7 uuid; r8 uuid;
+    before public.check_runs;
+    idq uuid[] := '{}';
+  begin
+    r1 := pg_temp.mk(lawb, '§ 61 ZZBUND', 'active', 'gii:zzbund');
+    r2 := pg_temp.mk(lawb, '§ 62 ZZBUND', 'active', 'gii:zzbund');
+    r3 := pg_temp.mk(lawb, '§ 63 ZZBUND', 'active', 'gii:zzbund');
+    r4 := pg_temp.mk(lawb, '§ 64 ZZBUND', 'active', 'gii:zzbund');
+    r5 := pg_temp.mk(lawb, '§ 65 ZZBUND', 'active', 'gii:zzbund');
+    r6 := pg_temp.mk(lawb, '§ 66 ZZBUND', 'active', 'gii:zzbund');
+    r7 := pg_temp.mk(lawb, '§ 67 ZZBUND', 'active', 'gii:zzbund');
+    r8 := pg_temp.mk(law, '§ 68 ZZTEST', 'active');
+    update public.norms set check_status = 'unchecked', unchecked_since = now() - interval '8 days',
+           checked_at = now() - interval '7 days' where id = r8;
+    run := public.start_federal_check();
+    -- Nachabruf vor dem Abschluss: verweigert
+    b := false;
+    begin
+      perform public.finalize_norm_retry(run);
+    exception when others then
+      if sqlerrm not like '%noch nicht abgeschlossen%' then raise exception 'FAIL N0: unexpected error %', sqlerrm; end if;
+      b := true;
+    end;
+    if not b then raise exception 'FAIL N0: retry on open run did not raise'; end if;
+    perform pg_temp.fill(run);
+    perform pg_temp.fill_bund(run);
+    perform pg_temp.res(run, r1, 'unchecked', null, 'UND_ERR_CONNECT_TIMEOUT');
+    perform pg_temp.res(run, r2, 'unchecked', null, 'UND_ERR_CONNECT_TIMEOUT');
+    perform pg_temp.res(run, r3, 'unchecked', null, 'UND_ERR_CONNECT_TIMEOUT');
+    perform pg_temp.res(run, r4, 'unchecked', null, 'UND_ERR_CONNECT_TIMEOUT');
+    -- r5: keine Ergebniszeile ('kein Ergebnis'); r6: wird unten zur Notbremse-Norm; r7: ok
+    perform pg_temp.res(run, r6, 'unchecked', null, 'UND_ERR_CONNECT_TIMEOUT');
+    perform pg_temp.res(run, r7, 'ok');
+    perform pg_temp.res(run, r8, 'unchecked', null, 'UND_ERR_CONNECT_TIMEOUT');
+    perform public.finalize_norm_check(run);
+    if pg_temp.card_status(pg_temp.card_of(r8)) <> 'hidden_law_change' then raise exception 'FAIL N1: 8-day card not hidden by first pass'; end if;
+    update public.norms set check_error = 'Notbremse' where id = r6;
+    select * into before from public.check_runs where id = run;
+    if before.failed then raise exception 'FAIL N1: first pass failed %', before.error; end if;
+
+    -- Nachabruf: neue Ergebniszeilen derselben Normen im selben Lauf
+    insert into public.norm_check_results(run_id, norm_id, status, new_text, new_hash, error) values
+      (run, r1, 'ok', null, null, null),
+      (run, r2, 'changed', 'Text hr2', 'hr2', null),
+      (run, r3, 'changed', null, null, 'Norm im Dokument nicht gefunden'),
+      (run, r4, 'unchecked', null, null, 'wieder UND_ERR_CONNECT_TIMEOUT'),
+      (run, r6, 'ok', null, null, null),
+      (run, r7, 'changed', 'Text hr7', 'hr7', null),
+      (run, r8, 'ok', null, null, null)
+    on conflict (run_id, norm_id) do update
+      set status = excluded.status, new_text = excluded.new_text, new_hash = excluded.new_hash, error = excluded.error;
+    perform public.finalize_norm_retry(run);
+
+    select * into nr from public.norms where id = r1;
+    if nr.check_status <> 'ok' or nr.unchecked_since is not null or nr.check_error is not null then
+      raise exception 'FAIL N2: recovered ok norm status=% error=%', nr.check_status, nr.check_error; end if;
+    if pg_temp.card_status(pg_temp.card_of(r1)) <> 'active' then raise exception 'FAIL N2: ok card %', pg_temp.card_status(pg_temp.card_of(r1)); end if;
+    select * into nr from public.norms where id = r2;
+    if nr.check_status <> 'changed' or nr.pending_hash is distinct from 'hr2' or nr.pending_text is distinct from 'Text hr2' then
+      raise exception 'FAIL N2: recovered changed norm status=% pending=%', nr.check_status, nr.pending_hash; end if;
+    if pg_temp.card_status(pg_temp.card_of(r2)) <> 'hidden_law_change' then raise exception 'FAIL N2: changed card not hidden'; end if;
+    select * into nr from public.norms where id = r3;
+    if nr.pending_hash is distinct from 'weggefallen' or nr.pending_text is distinct from '' or nr.check_error is distinct from 'Norm im Dokument nicht gefunden' then
+      raise exception 'FAIL N2: missing norm pending=% error=%', nr.pending_hash, nr.check_error; end if;
+    if pg_temp.card_status(pg_temp.card_of(r3)) <> 'hidden_law_change' then raise exception 'FAIL N2: missing norm card not hidden'; end if;
+    select * into nr from public.norms where id = r4;
+    if nr.check_status <> 'unchecked' or nr.check_error is distinct from 'wieder UND_ERR_CONNECT_TIMEOUT' then
+      raise exception 'FAIL N2: still unchecked norm status=% error=%', nr.check_status, nr.check_error; end if;
+    if pg_temp.card_status(pg_temp.card_of(r4)) <> 'active' then raise exception 'FAIL N2: fresh unchecked card hidden'; end if;
+    if (select check_status from public.norms where id = r5) <> 'unchecked' then raise exception 'FAIL N2: unreported norm not unchecked'; end if;
+    select * into nr from public.norms where id = r6;
+    if nr.check_status <> 'unchecked' or nr.check_error is distinct from 'Notbremse' then
+      raise exception 'FAIL N2: Notbremse norm touched by retry (status=% error=%)', nr.check_status, nr.check_error; end if;
+    select * into nr from public.norms where id = r7;
+    if nr.check_status <> 'ok' or nr.pending_hash is not null then raise exception 'FAIL N2: ok norm of first pass re-evaluated'; end if;
+    if pg_temp.card_status(pg_temp.card_of(r7)) <> 'active' then raise exception 'FAIL N2: ok card of first pass hidden'; end if;
+    select * into nr from public.norms where id = r8;
+    if nr.stale or nr.check_status <> 'ok' then raise exception 'FAIL N2: 8-day norm not ok after retry'; end if;
+    if pg_temp.card_status(pg_temp.card_of(r8)) <> 'active' or (select auto_fix_note from public.cards where id = pg_temp.card_of(r8)) is not null then
+      raise exception 'FAIL N2: 8-day card not released by retry'; end if;
+    -- Zähler fortgeschrieben: 2 ok (r1, r8), 2 geändert (r2, r3), 4 weniger ungeprüft; finished_at = Nachabruf
+    select * into cr from public.check_runs where id = run;
+    if cr.ok <> before.ok + 2 or cr.changed <> before.changed + 2 or cr.unchecked <> before.unchecked - 4
+       or cr.failed or cr.error is not null or cr.finished_at <= before.finished_at then
+      raise exception 'FAIL N3: counters ok=%/% changed=%/% unchecked=%/% failed=%', cr.ok, before.ok, cr.changed, before.changed,
+        cr.unchecked, before.unchecked, cr.failed; end if;
+    -- genau einmal
+    b := false;
+    begin
+      perform public.finalize_norm_retry(run);
+    exception when others then
+      if sqlerrm not like '%genau einmal%' then raise exception 'FAIL N4: unexpected error %', sqlerrm; end if;
+      b := true;
+    end;
+    if not b then raise exception 'FAIL N4: second retry did not raise'; end if;
+    -- nur Bereich bund
+    b := false;
+    begin
+      perform public.finalize_norm_retry((select id from public.check_runs where scope = 'nacht' and finished_at is not null limit 1));
+    exception when others then
+      if sqlerrm not like '%Bereich bund%' then raise exception 'FAIL N4: unexpected error %', sqlerrm; end if;
+      b := true;
+    end;
+    if not b then raise exception 'FAIL N4: retry on night run did not raise'; end if;
+
+    -- Notbremse im Nachabruf: 11 neue Änderungen → nichts ausgeblendet, unchecked/Notbremse, Lauf failed
+    for i in 1..11 loop
+      idq := idq || pg_temp.mk(lawb, format('§ 77%s ZZBUND', lpad(i::text, 2, '0')), 'active', 'gii:zzbund');
+    end loop;
+    run := public.start_federal_check();
+    perform pg_temp.fill(run);
+    perform pg_temp.fill_bund(run);
+    for i in 1..11 loop
+      perform pg_temp.res(run, idq[i], 'unchecked', null, 'UND_ERR_CONNECT_TIMEOUT');
+    end loop;
+    perform public.finalize_norm_check(run);
+    for i in 1..11 loop
+      update public.norm_check_results set status = 'changed', new_text = 'Text hq' || i, new_hash = 'hq' || i, error = null
+       where run_id = run and norm_id = idq[i];
+    end loop;
+    perform public.finalize_norm_retry(run);
+    select * into cr from public.check_runs where id = run;
+    if not cr.failed or cr.error is distinct from 'Notbremse im Nachabruf: 11 weitere Normen geändert' then
+      raise exception 'FAIL N5: brake failed=% error=%', cr.failed, cr.error; end if;
+    select count(*) into n from public.norms
+     where id = any(idq) and check_status = 'unchecked' and check_error = 'Notbremse' and pending_hash is null;
+    if n <> 11 then raise exception 'FAIL N5: % of 11 norms Notbremse', n; end if;
+    select count(*) into n from public.card_norms cn join public.cards c on c.id = cn.card_id
+     where cn.norm_id = any(idq) and c.status <> 'active';
+    if n <> 0 then raise exception 'FAIL N5: % cards hidden despite Notbremse', n; end if;
+  end;
 
   -- -------------------------------------------------------------------------
   -- 0011: Zeitplan – Nachtläufe inaktiv (nicht gelöscht), Sicherheitsnetz täglich aktiv

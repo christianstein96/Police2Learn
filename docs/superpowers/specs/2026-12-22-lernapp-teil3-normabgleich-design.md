@@ -275,3 +275,10 @@ Entscheidung des Auftraggebers (2026-12-28): Der Abgleich läuft nur noch **einm
   „Vom Admin ausgeblendet“ fasst es nie an.
 - `staleCandidates` enthält nur noch Normen mit `check_error = 'Notbremse'` (alle Quellen): Schritt 0 hat alle
   übrigen Normen gerade mit Wiederholungen abgefragt; ein zweiter Einzelabruf brächte nichts und kostete Kontingent.
+
+**Nachabruf (Migrationen 0012/0012a, vom Auftraggeber freigegeben):** Der erste Wochenlauf ließ 45 Normen (BtMG,
+StPO, StVG; gesetze-im-internet.de ohne Verbindung) ungeprüft. Deshalb ruft die Sitzung am Ende desselben Laufs,
+frühestens 15 Minuten nach dem ersten Abruf, genau einmal die Normen erneut ab, die dieser Lauf als ungeprüft gesetzt
+hat (`federal-check.mjs retry`). `finalize_norm_retry` wertet sie mit denselben Regeln wie `finalize_norm_check` aus
+(gemeinsame Einordnung `norm_check_eval`), Notbremse über den ganzen Lauf, und schreibt die Zähler des Laufs fort.
+Geänderte oder weggefallene Normen arbeitet die Sitzung danach in derselben Sitzung ab.

@@ -9,7 +9,7 @@ import {
   buildOpsSql, cardNoteSql, cardNormsDiffSql, cardUpdateSql, claudeRunSql, lawNoteSql, manualCheckSql,
   normUpsertSql, resolveReportSql, takeOverSql,
 } from './sql.mjs'
-import { finalizeSql, phase1Sql, phase2Sql, startSql, targetsSql } from './federal-check.mjs'
+import { finalizeRetrySql, finalizeSql, phase1Sql, phase2Sql, retry1Sql, retry2Sql, startSql, targetsSql } from './federal-check.mjs'
 import { worklistQuery } from './worklist.mjs'
 
 const DESTRUCTIVE = /\btruncate\b|\bdrop\s|\balter\s|\bdelete\s+from\b/i
@@ -59,6 +59,10 @@ const generated = {
   phase2: phase2Sql(items, [1], MD5),
   phase2Dry: phase2Sql(items, [1], MD5, { dry: true }),
   finalize: finalizeSql(),
+  retry1: retry1Sql(items, '77777777-7777-4777-8777-777777777777'),
+  retry1Dry: retry1Sql(items, '77777777-7777-4777-8777-777777777777', { dry: true }),
+  retry2: retry2Sql(items, [1], '77777777-7777-4777-8777-777777777777'),
+  finalizeRetry: finalizeRetrySql('77777777-7777-4777-8777-777777777777'),
   worklist: worklistQuery(),
   load: buildLoadSql({
     law: 'StGB',

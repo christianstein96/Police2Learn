@@ -311,7 +311,8 @@ begin
   end loop;
   foreach t in array array['start_norm_check()','start_federal_check()','run_norm_check()','finalize_norm_check(uuid)','apply_manual_check(uuid,text,text)',
                            'take_over_norm(uuid,uuid[])','record_claude_run(int,int,int,int,int,text)',
-                           'remove_card_norms(uuid,uuid[])','clear_placeholder_cards(uuid)','norm_safety_net()'] loop
+                           'remove_card_norms(uuid,uuid[])','clear_placeholder_cards(uuid)','norm_safety_net()',
+                           'finalize_norm_retry(uuid)'] loop
     if has_function_privilege('anon', 'public.' || t, 'execute')
        or has_function_privilege('authenticated', 'public.' || t, 'execute') then
       raise exception 'FAIL: anon/authenticated can execute %', t;
@@ -351,7 +352,7 @@ begin
 
   -- 0007a: interne Hilfsfunktionen kann außer dem Owner niemand ausführen
   foreach t in array array['norm_release_cards(uuid)','norm_mark_ok(uuid)','norm_mark_changed(uuid,text,text,text)',
-                           'norm_mark_unchecked(uuid,text,boolean)'] loop
+                           'norm_mark_unchecked(uuid,text,boolean)','norm_check_eval(uuid,boolean)','norm_check_apply(jsonb,boolean)'] loop
     if has_function_privilege('anon', 'public.' || t, 'execute')
        or has_function_privilege('authenticated', 'public.' || t, 'execute')
        or has_function_privilege('service_role', 'public.' || t, 'execute') then

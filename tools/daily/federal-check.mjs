@@ -11,13 +11,16 @@
 //   (Sitzung: phase1.sql ausführen; need_text nennt die Normen mit abweichendem Hash)
 //   node tools/daily/federal-check.mjs phase2 [--dir D] [--dry] <idx,idx,…>   → D/phase2.sql (bzw. phase2-dry.sql)
 //   (Sitzung: phase2.sql ausführen, dann finalize.sql)
+//   node tools/daily/federal-check.mjs retry [--dir D] [--gap-min 15]   → D/retry1.sql, D/finalize-retry.sql, D/retry-state.json
+//   (Nachabruf am Ende der Sitzung, genau einmal: nur die im ersten Abruf ungeprüften Normen, frühestens 15 min
+//   nach dem ersten Abruf; retry1.sql, ggf. retry2 <Nummern> → retry2.sql, dann finalize-retry.sql)
 //
 // Kein Abtippen von Daten: Gespeicherte Hashes und IDs verlassen die Datenbank nie. Phase 1 schickt je Norm nur
 // Nummer und Hash-Präfix; die Datenbank vergleicht selbst mit text_hash. Phase 2 schickt Text und vollen Hash nur
 // für abweichende Normen, die Datenbank prüft sha256(Text) = Hash. Die einzige Abschrift ist die Zielliste
 // (Quelle, Fundstelle); sie ist durch eine md5-Prüfsumme der Datenbank gesichert, jede Abweichung bricht ab.
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { classifySourceBatch } from '../../supabase/functions/_shared/norms/classify.mjs'
@@ -87,6 +90,19 @@ select json_build_object(
 `
 }
 
+/** Endstand: Lauf (Zähler) und alle Normen mit Karte, die nicht ok, offen oder stale sind. */
+const resultSql = (runWhere) => `select json_build_object(
+  'run', (select row_to_json(r) from (select id, started_at, finished_at, ok, changed, unchecked, failed, error
+                                         from public.check_runs where ${runWhere} order by started_at desc limit 1) r),
+  'not_ok', coalesce((select json_agg(json_build_object('source', n.source, 'ref', n.ref, 'check_status', n.check_status,
+                                       'check_error', n.check_error, 'pending', n.pending_hash is not null, 'stale', n.stale)
+                              order by n.source, n.ref)
+                        from public.norms n
+                       where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)
+                         and (n.check_status is distinct from 'ok' or n.pending_hash is not null or n.stale)), '[]'::json)
+) as result;
+`
+
 /** Schließt den offenen Claude-Lauf mit finalize_norm_check ab und zeigt das Ergebnis. */
 export function finalizeSql() {
   return `do $fin$
@@ -103,17 +119,7 @@ begin
     raise exception 'Wochenprüfung: Notbremse-Platzhalter wäre als Normtext übernommen worden. Abbruch, nichts geändert.';
   end if;
 end $fin$;
-select json_build_object(
-  'run', (select row_to_json(r) from (select id, started_at, finished_at, ok, changed, unchecked, failed, error
-                                         from public.check_runs where scope = 'bund' order by started_at desc limit 1) r),
-  'not_ok', coalesce((select json_agg(json_build_object('source', n.source, 'ref', n.ref, 'check_status', n.check_status,
-                                       'check_error', n.check_error, 'pending', n.pending_hash is not null, 'stale', n.stale)
-                              order by n.source, n.ref)
-                        from public.norms n
-                       where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)
-                         and (n.check_status is distinct from 'ok' or n.pending_hash is not null or n.stale)), '[]'::json)
-) as result;
-`
+${resultSql("scope = 'bund'")}`
 }
 
 /**
@@ -142,7 +148,7 @@ export function parseTargets(data) {
   if (sum !== obj.md5) {
     throw new Error('targets.json: Prüfsumme passt nicht. Die Abschrift weicht vom Datenbankergebnis ab: Ergebnis unverändert neu speichern.')
   }
-  return { md5: sum, list }
+  return { md5: sum, list, runId: typeof obj.run_id === 'string' ? obj.run_id : null }
 }
 
 /**
@@ -199,6 +205,42 @@ function phase1Row(i) {
 }
 
 /**
+ * Gemeinsame CTEs von Phase 1 und Nachabruf Teil 1 (setzt d und tg voraus): m (Normen zu den Zeilen), e0
+ * (Einordnung gegen text_hash/pending_hash), brk (Notbremse, Zählung wie finalize_norm_check bzw.
+ * finalize_norm_retry), e (Platzhalter-Text im Bremsfall).
+ */
+const evalCtes = ({ runJoin = '', eligible = '', brake = `(x.changed_n > ${BRAKE_MAX} or x.changed_n * 10 > x.reported_n)`, reported = 'count(*)' } = {}) => `m as (
+  select d.*, tg.source, tg.ref, n.id as norm_id, n.text_hash, n.pending_hash, n.pending_text
+    from d join tg on tg.idx = d.idx
+    join public.norms n on n.source = tg.source and n.ref = tg.ref${runJoin}
+   where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)${eligible}
+), e0 as (
+  select m.*,
+         case when m.kind <> 'found' then m.kind when left(m.text_hash, ${PREFIX}) = m.hash then 'ok' else 'changed' end as status,
+         case when m.kind = 'found' and left(m.text_hash, ${PREFIX}) <> m.hash and left(m.pending_hash, ${PREFIX}) = m.hash
+              then m.pending_text end as text0,
+         case when m.kind = 'found' and left(m.text_hash, ${PREFIX}) <> m.hash
+              then case when left(m.pending_hash, ${PREFIX}) = m.hash then m.pending_hash else m.hash end end as new_hash
+    from m
+), brk as (
+  -- Zählung wie die Abschlussfunktion (0010) je Normzeile: geändert = abweichender Hash, fehlende Norm
+  -- oder ok bei offener Änderung (Rückkehr zum alten Text), jeweils nur, wenn das Ergebnis nicht bloß die schon
+  -- offene Änderung wiederholt (M3: neuer Hash = pending_hash, d. h. text0 gesetzt; erneut weggefallen;
+  -- Rückkehr bei pending_hash = text_hash).
+  select x.changed_n, x.reported_n, ${brake} as brake
+    from (select count(*) filter (where (status = 'changed' and kind = 'found' and text0 is null)
+                                     or (kind = 'changed' and pending_hash is distinct from 'weggefallen')
+                                     or (status = 'ok' and pending_hash is not null and pending_hash <> text_hash)) as changed_n,
+                 ${reported} as reported_n
+            from e0) x${runJoin ? ' cross join run' : ''}
+), e as (
+  select e0.*,
+         case when brk.brake and e0.status = 'changed' and e0.kind = 'found' and e0.text0 is null
+              then ${lit(BRAKE_PLACEHOLDER)} else e0.text0 end as new_text
+    from e0 cross join brk
+)`
+
+/**
  * Phase 1: Ergebnisse ohne Normtexte. Je Ziel Nummer, Hash-Präfix bzw. Fehlerklasse (`changed` = fehlende
  * Norm mit Fehlertext, `unchecked`). Die Datenbank vergleicht mit text_hash, schreibt norm_check_results
  * (geänderte Normen vorerst ohne Text: ohne Phase 2 wertet finalize sie als ungeprüft) und nennt in
@@ -217,36 +259,7 @@ export function phase1Sql(items, targetsMd5, { dry = false } = {}) {
   if (!/^[0-9a-f]{32}$/.test(targetsMd5)) throw new Error('Prüfsumme der Zielliste fehlt')
   if (items.length === 0) throw new Error('Keine Ergebnisse')
   const rows = items.map(phase1Row).join(',\n')
-  const e = `m as (
-  select d.*, tg.source, tg.ref, n.id as norm_id, n.text_hash, n.pending_hash, n.pending_text
-    from d join tg on tg.idx = d.idx
-    join public.norms n on n.source = tg.source and n.ref = tg.ref
-   where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)
-), e0 as (
-  select m.*,
-         case when m.kind <> 'found' then m.kind when left(m.text_hash, ${PREFIX}) = m.hash then 'ok' else 'changed' end as status,
-         case when m.kind = 'found' and left(m.text_hash, ${PREFIX}) <> m.hash and left(m.pending_hash, ${PREFIX}) = m.hash
-              then m.pending_text end as text0,
-         case when m.kind = 'found' and left(m.text_hash, ${PREFIX}) <> m.hash
-              then case when left(m.pending_hash, ${PREFIX}) = m.hash then m.pending_hash else m.hash end end as new_hash
-    from m
-), brk as (
-  -- Zählung wie die Abschlussfunktion (0010) je Normzeile: geändert = abweichender Hash, fehlende Norm
-  -- oder ok bei offener Änderung (Rückkehr zum alten Text), jeweils nur, wenn das Ergebnis nicht bloß die schon
-  -- offene Änderung wiederholt (M3: neuer Hash = pending_hash, d. h. text0 gesetzt; erneut weggefallen;
-  -- Rückkehr bei pending_hash = text_hash).
-  select x.changed_n, x.reported_n, (x.changed_n > ${BRAKE_MAX} or x.changed_n * 10 > x.reported_n) as brake
-    from (select count(*) filter (where (status = 'changed' and kind = 'found' and text0 is null)
-                                     or (kind = 'changed' and pending_hash is distinct from 'weggefallen')
-                                     or (status = 'ok' and pending_hash is not null and pending_hash <> text_hash)) as changed_n,
-                 count(*) as reported_n
-            from e0) x
-), e as (
-  select e0.*,
-         case when brk.brake and e0.status = 'changed' and e0.kind = 'found' and e0.text0 is null
-              then ${lit(BRAKE_PLACEHOLDER)} else e0.text0 end as new_text
-    from e0 cross join brk
-)`
+  const e = evalCtes()
   const summary = `  'targets', (select n from tgsum),
   'md5_ok', (select md5 from tgsum) = ${lit(targetsMd5)},
   'reported', (select count(*) from d),
@@ -306,13 +319,8 @@ ${summary}
 `
 }
 
-/**
- * Phase 2: Text und voller Hash nur für die Nummern aus need_text. Die Datenbank prüft sha256(Text) = Hash
- * und ergänzt nur Ergebniszeilen, die Phase 1 mit genau diesem Hash-Präfix als geändert ohne Text
- * geschrieben hat. Mehr als 10 Nummern gibt es nicht: Dann hat Phase 1 die Notbremse gesetzt (need_text leer).
- */
-export function phase2Sql(items, indices, targetsMd5, { dry = false } = {}) {
-  if (!/^[0-9a-f]{32}$/.test(targetsMd5)) throw new Error('Prüfsumme der Zielliste fehlt')
+/** Zeilen (Nummer, voller Hash, Text) für Phase 2 bzw. Nachabruf Teil 2; höchstens BRAKE_MAX Nummern. */
+function textRows(items, indices) {
   const wanted = [...new Set(indices.map(Number))].sort((a, b) => a - b)
   if (wanted.length === 0) throw new Error('Keine Nummern angegeben')
   if (wanted.length > BRAKE_MAX) {
@@ -327,7 +335,17 @@ export function phase2Sql(items, indices, targetsMd5, { dry = false } = {}) {
     return item
   })
   const t = pickTag(chosen.map((i) => i.text), 'c')
-  const rows = chosen.map((i) => `  (${i.idx}, '${i.hash}', ${t}${i.text}${t})`).join(',\n')
+  return chosen.map((i) => `  (${i.idx}, '${i.hash}', ${t}${i.text}${t})`).join(',\n')
+}
+
+/**
+ * Phase 2: Text und voller Hash nur für die Nummern aus need_text. Die Datenbank prüft sha256(Text) = Hash
+ * und ergänzt nur Ergebniszeilen, die Phase 1 mit genau diesem Hash-Präfix als geändert ohne Text
+ * geschrieben hat. Mehr als 10 Nummern gibt es nicht: Dann hat Phase 1 die Notbremse gesetzt (need_text leer).
+ */
+export function phase2Sql(items, indices, targetsMd5, { dry = false } = {}) {
+  if (!/^[0-9a-f]{32}$/.test(targetsMd5)) throw new Error('Prüfsumme der Zielliste fehlt')
+  const rows = textRows(items, indices)
   const head = `with ${TARGETS},
 d(idx, hash, txt) as (values
 ${rows}
@@ -369,15 +387,155 @@ select json_build_object(
 `
 }
 
+// ---------- Nachabruf (0012) ----------
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** Mindestabstand zwischen dem ersten Abruf und dem Nachabruf: die Quelle bekommt Zeit, sich zu erholen. */
+export const RETRY_GAP_MIN = 15
+
+/**
+ * Ziele des Nachabrufs: jede Norm, die der erste Abruf nicht erreicht hat (`unchecked`). Gefundene Normen
+ * (`found`) und als fehlend gemeldete (`changed`) hat der erste Durchgang bereits bewertet.
+ * @returns {Array<{idx: number, source: string, ref: string}>}
+ */
+export function retryTargets(items) {
+  return items.filter((i) => i.status === 'unchecked').map(({ idx, source, ref }) => ({ idx, source, ref }))
+}
+
+function checkRunId(runId) {
+  if (!UUID.test(runId ?? '')) throw new Error('Lauf-ID fehlt (run_id aus targets.json)')
+  return runId.toLowerCase()
+}
+
+const tgValues = (items) =>
+  `tg(idx, source, ref) as (values\n${items.map((i) => `  (${i.idx}, ${lit(i.source)}, ${lit(i.ref)})`).join(',\n')}\n)`
+
+const RETRY_RUN_CHECK = (runId) => `do $chk$
+begin
+  if not exists (select 1 from public.check_runs where id = '${runId}' and scope = 'bund' and finished_at is not null) then
+    raise exception 'Nachabruf: Lauf ${runId} ist kein abgeschlossener Claude-Lauf (zuerst finalize.sql)';
+  end if;
+end $chk$;
+`
+
+/**
+ * Nachabruf Teil 1: wie Phase 1, aber für den schon abgeschlossenen Lauf `runId` und nur für Normen, die genau
+ * dieser Lauf als ungeprüft gesetzt hat (check_status 'unchecked', checked_at = finished_at, nicht 'Notbremse').
+ * Die Zielliste (Nummer, Quelle, Fundstelle) kommt aus state.json, nicht aus einer Abschrift. Die Ergebniszeilen
+ * des Laufs werden überschrieben; finalize-retry.sql wertet sie aus. Notbremse wie finalize_norm_retry: über
+ * den ganzen Lauf (Zähler des Laufs plus neue Änderungen); war der Lauf schon gebremst, bremst jede Änderung.
+ */
+export function retry1Sql(items, runId, { dry = false } = {}) {
+  const run = checkRunId(runId)
+  if (items.length === 0) throw new Error('Keine Ergebnisse')
+  const head = `with run as (select id, finished_at, coalesce(ok, 0) as ok, coalesce(changed, 0) as changed, failed
+               from public.check_runs where id = '${run}' and scope = 'bund' and finished_at is not null),
+${tgValues(items)},
+d(idx, hash, kind, error, via) as (values
+${items.map(phase1Row).join(',\n')}
+),
+${evalCtes({
+    runJoin: '\n    cross join run',
+    eligible: "\n     and n.check_status = 'unchecked' and n.checked_at = run.finished_at\n     and n.check_error is distinct from 'Notbremse'",
+    brake: `(x.changed_n > 0 and (run.failed or run.changed + x.changed_n > ${BRAKE_MAX} or (run.changed + x.changed_n) * 10 > run.ok + run.changed + x.reported_n))`,
+    reported: "count(*) filter (where status <> 'unchecked')",
+  })}`
+  const summary = `  'run_ok', (select count(*) = 1 from run),
+  'targets', (select count(*) from tg),
+  'eligible', (select count(distinct idx) from m),
+  'ok', (select count(distinct idx) from e where status = 'ok'),
+  'changed', (select count(distinct idx) from e where status = 'changed' and kind = 'found'),
+  'missing', (select count(distinct idx) from e where kind = 'changed'),
+  'unchecked', (select count(distinct idx) from e where kind = 'unchecked'),
+  'brake', coalesce((select brake from brk), false),
+  'need_text', coalesce((select json_agg(distinct idx order by idx) from e
+                          where status = 'changed' and kind = 'found' and new_text is null), '[]'::json),
+  'not_eligible', coalesce((select json_agg(tg.idx order by tg.idx) from tg where not exists (select 1 from m where m.idx = tg.idx)), '[]'::json),
+  'not_ok', coalesce((select json_agg(json_build_object('idx', idx, 'source', source, 'ref', ref, 'status', status,
+                                                        'kind', kind, 'via', via, 'error', error) order by idx)
+                        from (select distinct on (idx) * from e where status <> 'ok' order by idx) x), '[]'::json)`
+  if (dry) {
+    return `-- Nachabruf Teil 1, TROCKENLAUF: liest nur, schreibt nichts.
+${head}
+select json_build_object(
+  'dry', true,
+${summary}
+) as result;
+`
+  }
+  return `-- Nachabruf Teil 1: Ergebnisse ohne Normtexte für die ungeprüften Normen des Laufs.
+${RETRY_RUN_CHECK(run)}${head},
+ins as (
+  insert into public.norm_check_results (run_id, norm_id, status, new_text, new_hash, error)
+  select run.id, e.norm_id, e.status, e.new_text, e.new_hash, e.error from e cross join run
+  on conflict (run_id, norm_id) do update
+     set status = excluded.status, new_text = excluded.new_text, new_hash = excluded.new_hash, error = excluded.error
+  returning norm_id
+)
+select json_build_object(
+  'written', (select count(*) from ins),
+${summary}
+) as result;
+`
+}
+
+/** Nachabruf Teil 2: Texte nur für die Nummern aus need_text von Teil 1 (wie Phase 2, Lauf `runId`). */
+export function retry2Sql(items, indices, runId) {
+  const run = checkRunId(runId)
+  const rows = textRows(items, indices)
+  return `-- Nachabruf Teil 2: Texte nur für abweichende Normen.
+${RETRY_RUN_CHECK(run)}with run as (select id from public.check_runs where id = '${run}'),
+${tgValues(items)},
+d(idx, hash, txt) as (values
+${rows}
+),
+v as (select d.*, encode(sha256(convert_to(d.txt, 'UTF8')), 'hex') = d.hash as valid from d),
+m as (select v.*, n.id as norm_id
+        from v join tg on tg.idx = v.idx join public.norms n on n.source = tg.source and n.ref = tg.ref
+       where exists (select 1 from public.card_norms cn where cn.norm_id = n.id)),
+upd as (
+  update public.norm_check_results r set new_text = m.txt, new_hash = m.hash
+    from m, run
+   where m.valid and r.run_id = run.id and r.norm_id = m.norm_id
+     and r.status = 'changed' and r.error is null and r.new_text is null and r.new_hash = left(m.hash, ${PREFIX})
+  returning r.norm_id
+)
+select json_build_object(
+  'texts', (select count(*) from d),
+  'updated', (select count(*) from upd),
+  'invalid_hash', coalesce((select json_agg(idx order by idx) from v where not valid), '[]'::json),
+  'still_without_text', (select count(*) from public.norm_check_results r, run
+                          where r.run_id = run.id and r.status = 'changed' and r.error is null and r.new_text is null)
+                        - (select count(*) from upd)
+) as result;
+`
+}
+
+/** Wertet den Nachabruf mit finalize_norm_retry aus (genau einmal) und zeigt den Endstand des Laufs. */
+export function finalizeRetrySql(runId) {
+  const run = checkRunId(runId)
+  return `do $fin$
+begin
+  perform public.finalize_norm_retry('${run}');
+  if exists (select 1 from public.norms
+              where pending_hash is not null
+                and pending_hash <> 'weggefallen' and pending_hash !~ '^[0-9a-f]{64}$') then
+    raise exception 'Nachabruf: Notbremse-Platzhalter wäre als Normtext übernommen worden. Abbruch, nichts geändert.';
+  end if;
+end $fin$;
+${resultSql(`id = '${run}'`)}`
+}
+
 // ---------- CLI ----------
 
 function parseArgs(argv) {
-  const args = { dir: DEFAULT_DIR, dry: false, deadlineMin: 20, rest: [] }
+  const args = { dir: DEFAULT_DIR, dry: false, deadlineMin: 20, gapMin: RETRY_GAP_MIN, rest: [] }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dir') args.dir = contentPath(argv[++i])
     else if (a === '--dry') args.dry = true
     else if (a === '--deadline-min') args.deadlineMin = Number(argv[++i])
+    else if (a === '--gap-min') args.gapMin = Number(argv[++i])
     else args.rest.push(a)
   }
   return args
@@ -428,7 +586,48 @@ async function main() {
     console.log(`Nächster Schritt: ${name} ausführen, dann ${args.dry ? 'Ende des Trockenlaufs' : 'finalize.sql'}.`)
     return
   }
-  console.error('Aufruf: node tools/daily/federal-check.mjs prepare|phase1|phase2 [--dir D] [--dry] [--deadline-min N] [Nummern]')
+  if (command === 'retry') {
+    const parsed = parseTargets(JSON.parse(readFileSync(file('targets.json'), 'utf8')))
+    const runId = checkRunId(parsed.runId)
+    const state = JSON.parse(readFileSync(file('state.json'), 'utf8'))
+    if (state.md5 !== parsed.md5) throw new Error('state.json gehört nicht zu targets.json (anderer Lauf)')
+    const stateName = args.dry ? 'retry-state-dry.json' : 'retry-state.json'
+    if (!args.dry && existsSync(file('retry-state.json'))) {
+      const prev = JSON.parse(readFileSync(file('retry-state.json'), 'utf8'))
+      if (prev.run_id === runId) throw new Error('Nachabruf für diesen Lauf ist schon gelaufen: genau einmal je Lauf')
+    }
+    const targets = retryTargets(state.items)
+    if (targets.length === 0) {
+      console.log('Keine ungeprüften Normen: kein Nachabruf nötig. Weiter mit der Bilanz.')
+      return
+    }
+    const wait = Date.parse(state.created_at) + args.gapMin * 60_000 - Date.now()
+    if (wait > 0) {
+      console.error(`Warte ${Math.ceil(wait / 60_000)} min, bis ${args.gapMin} min seit dem ersten Abruf vergangen sind`)
+      await new Promise((r) => setTimeout(r, wait))
+    }
+    console.error(`Nachabruf: ${targets.length} Normen aus ${new Set(targets.map((t) => t.source)).size} Quellen, Frist ${args.deadlineMin} min je Quelle`)
+    const items = await checkFederalSources(targets, { deadlineMs: args.deadlineMin * 60_000 })
+    writeFileSync(file(stateName), JSON.stringify({ created_at: new Date().toISOString(), run_id: runId, md5: parsed.md5, items }, null, 1))
+    const name = args.dry ? 'retry1-dry.sql' : 'retry1.sql'
+    writeFileSync(file(name), retry1Sql(items, runId, { dry: args.dry }))
+    if (!args.dry) writeFileSync(file('finalize-retry.sql'), finalizeRetrySql(runId))
+    const count = (f) => items.filter(f).length
+    console.log(`Nachabruf: gefunden ${count((i) => i.status === 'found')}, fehlend ${count((i) => i.status === 'changed')}, weiter ungeprüft ${count((i) => i.status === 'unchecked')}`)
+    ;[stateName, name, ...(args.dry ? [] : ['finalize-retry.sql'])].forEach(written)
+    console.log(`Nächster Schritt: ${name} ausführen. Bei brake true: kein Teil 2. Sonst, ist need_text nicht leer: node tools/daily/federal-check.mjs retry2 <Nummern aus need_text>. Danach finalize-retry.sql.`)
+    return
+  }
+  if (command === 'retry2') {
+    const state = JSON.parse(readFileSync(file('retry-state.json'), 'utf8'))
+    const indices = args.rest.flatMap((a) => a.split(/[\s,]+/)).filter(Boolean).map(Number)
+    if (indices.length === 0 || indices.some((n) => !Number.isInteger(n))) throw new Error('Nummern aus need_text angeben, z. B. 3,17')
+    writeFileSync(file('retry2.sql'), retry2Sql(state.items, indices, state.run_id))
+    written('retry2.sql')
+    console.log('Nächster Schritt: retry2.sql ausführen, dann finalize-retry.sql.')
+    return
+  }
+  console.error('Aufruf: node tools/daily/federal-check.mjs prepare|phase1|phase2|retry|retry2 [--dir D] [--dry] [--deadline-min N] [--gap-min N] [Nummern]')
   process.exit(2)
 }
 

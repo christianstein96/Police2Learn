@@ -6,10 +6,14 @@ import { hashNormText } from '../content/norm-text.mjs'
 import { fetchSourceWithRetry } from './fetch.mjs'
 import {
   checkFederalSources,
+  finalizeRetrySql,
   finalizeSql,
   parseTargets,
   phase1Sql,
   phase2Sql,
+  retry1Sql,
+  retry2Sql,
+  retryTargets,
   startSql,
   targetsSql,
 } from './federal-check.mjs'
@@ -35,8 +39,10 @@ describe('parseTargets', () => {
       { idx: 2, source: 'gii:stvo_2013', ref: '\u00a7 24 StVO' },
     ])
   })
-  it('akzeptiert die Zeilenform aus execute_sql', () => {
-    expect(parseTargets([{ result: { run_id: 'x', targets, md5: sum } }]).list).toHaveLength(2)
+  it('akzeptiert die Zeilenform aus execute_sql und liefert die Lauf-ID', () => {
+    const t = parseTargets([{ result: { run_id: 'x', targets, md5: sum } }])
+    expect(t.list).toHaveLength(2)
+    expect(t.runId).toBe('x')
   })
   it('verweigert eine ver\u00e4nderte Abschrift', () => {
     expect(() => parseTargets({ targets: [['gii:stgb', '\u00a7 1 StGB'], ['gii:stvo_2013', '\u00a7 25 StVO']], md5: sum })).toThrow(/Pr\u00fcfsumme/)
@@ -133,6 +139,72 @@ describe('SQL der Bundespr\u00fcfung', () => {
   })
   it('liegen gebliebener Lauf: finished_at = started_at (8-Tage-Alarm bleibt)', () => {
     expect(startSql()).toContain('set finished_at = started_at, failed = true')
+  })
+})
+
+describe('Nachabruf (0012)', () => {
+  const RUN = '3dd02d53-65fd-4d76-8ebf-eb32409d9bf6'
+  const items = [
+    { idx: 1, source: 'gii:stgb', ref: '\u00a7 1 StGB', via: 'gii', status: 'found', ...ok('\u00a7 1 StGB') },
+    { idx: 2, source: 'gii:stpo', ref: '\u00a7 2 StPO', via: null, status: 'unchecked', error: 'UND_ERR_CONNECT_TIMEOUT' },
+    { idx: 3, source: 'gii:stgb', ref: '\u00a7 3 StGB', via: 'gii', status: 'changed', error: 'nicht gefunden' },
+    { idx: 4, source: 'kba', ref: 'TBNR 1', via: null, status: 'unchecked', error: 'Zeitlimit' },
+    { idx: 5, source: 'gii:btmg_1981', ref: "\u00a7 5 BtMG ('x')", via: null, status: 'unchecked', error: 'Zeitlimit' },
+  ].map(({ text_hash, ...i }) => (text_hash ? { ...i, hash: text_hash } : i))
+
+  it('Ziele: nur die im ersten Abruf ungepr\u00fcften Normen, mit ihrer Nummer', () => {
+    expect(retryTargets(items)).toEqual([
+      { idx: 2, source: 'gii:stpo', ref: '\u00a7 2 StPO' },
+      { idx: 4, source: 'kba', ref: 'TBNR 1' },
+      { idx: 5, source: 'gii:btmg_1981', ref: "\u00a7 5 BtMG ('x')" },
+    ])
+    expect(retryTargets(items.filter((i) => i.status !== 'unchecked'))).toEqual([])
+  })
+
+  const again = [
+    { idx: 2, source: 'gii:stpo', ref: '\u00a7 2 StPO', via: 'gii', status: 'found', ...ok('\u00a7 2 StPO') },
+    { idx: 4, source: 'kba', ref: 'TBNR 1', via: null, status: 'unchecked', error: 'Zeitlimit' },
+    { idx: 5, source: 'gii:btmg_1981', ref: "\u00a7 5 BtMG ('x')", via: 'gii', status: 'changed', error: 'nicht gefunden' },
+  ].map(({ text_hash, ...i }) => (text_hash ? { ...i, hash: text_hash } : i))
+
+  it('Teil 1: abgeschlossener Lauf per ID, nur dessen ungepr\u00fcfte Normen, keine Normtexte', () => {
+    const sql = retry1Sql(again, RUN)
+    expect(sql).toContain(`where id = '${RUN}' and scope = 'bund' and finished_at is not null`)
+    expect(sql).toContain("n.check_status = 'unchecked' and n.checked_at = run.finished_at")
+    expect(sql).toContain("n.check_error is distinct from 'Notbremse'")
+    expect(sql).toContain("(5, 'gii:btmg_1981', '\u00a7 5 BtMG (''x'')')")
+    expect(sql).toContain(`(2, '${again[0].hash.slice(0, 16)}', 'found', null, 'gii')`)
+    expect(sql).not.toContain(again[0].hash)
+    expect(sql).not.toContain(TEXT('\u00a7 2 StPO'))
+    expect(sql).toContain('insert into public.norm_check_results')
+    expect(sql).toContain('on conflict (run_id, norm_id) do update')
+    expect(sql).not.toMatch(/finalize_norm|scope = 'bund' and finished_at is null/)
+  })
+  it('Teil 1: Notbremse \u00fcber den ganzen Lauf wie finalize_norm_retry', () => {
+    const sql = retry1Sql(again, RUN)
+    expect(sql).toContain('(x.changed_n > 0 and (run.failed or run.changed + x.changed_n > 10 or (run.changed + x.changed_n) * 10 > run.ok + run.changed + x.reported_n))')
+    expect(sql).toContain("count(*) filter (where status <> 'unchecked') as reported_n")
+    expect(sql).toMatch(/case when brk\.brake and e0\.status = 'changed' and e0\.kind = 'found' and e0\.text0 is null\s+then '' else e0\.text0 end as new_text/)
+  })
+  it('Teil 1 trocken schreibt nichts', () => {
+    expect(retry1Sql(again, RUN, { dry: true })).not.toMatch(/\binsert\b|\bupdate\b|\bdelete\b|finalize_norm/i)
+  })
+  it('Teil 1 verlangt eine Lauf-ID', () => {
+    expect(() => retry1Sql(again, null)).toThrow(/Lauf-ID/)
+    expect(() => retry1Sql(again, "x'; select 1; --")).toThrow(/Lauf-ID/)
+  })
+  it('Teil 2: Texte nur f\u00fcr need_text, Hash in der Datenbank gepr\u00fcft', () => {
+    const sql = retry2Sql(again, [2], RUN)
+    expect(sql).toContain(TEXT('\u00a7 2 StPO'))
+    expect(sql).toContain("encode(sha256(convert_to(d.txt, 'UTF8')), 'hex') = d.hash")
+    expect(sql).toContain(`with run as (select id from public.check_runs where id = '${RUN}')`)
+    expect(() => retry2Sql(again, [4], RUN)).toThrow(/kein Text/)
+  })
+  it('Abschluss: finalize_norm_retry genau f\u00fcr diesen Lauf, Platzhalter-Sperre, Endstand', () => {
+    const sql = finalizeRetrySql(RUN)
+    expect(sql).toContain(`perform public.finalize_norm_retry('${RUN}')`)
+    expect(sql).toMatch(/pending_hash !~ '\^\[0-9a-f\]\{64\}\$'\) then\s+raise exception/)
+    expect(sql).toContain(`where id = '${RUN}' order by started_at desc limit 1`)
   })
 })
 

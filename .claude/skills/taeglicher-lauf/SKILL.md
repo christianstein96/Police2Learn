@@ -121,7 +121,8 @@ gesetze-im-internet.de ist unzuverlässig (30–50 % der Abrufe gelingen); das S
 7. `content/daily/bund/finalize.sql` lesen und ausführen (`finalize_norm_check` für den offenen Lauf).
    Ergebnis notieren (ok/changed/unchecked; bei `failed` und Fehlertext `Notbremse: …` die Zahl). Nach einer
    Notbremse nichts weiter an der Wochenprüfung tun: Die gebremsten Normen aller Quellen erscheinen **in dieser
-   Sitzung** in Schritt 3 mit `check_error = 'Notbremse'`.
+   Sitzung** in Schritt 3 mit `check_error = 'Notbremse'`. Ungeprüft gebliebene Normen holt Schritt 7 am Ende
+   der Sitzung einmal nach.
 
 Bricht etwas ab, bevor `finalize.sql` lief: höchstens einmal neu ab 1. beginnen, sonst in der Bilanz
 vermerken. Nie `finalize.sql` ohne Phase 1 ausführen (alle Normen würden „kein Ergebnis“ und zählen
@@ -138,16 +139,16 @@ oder Normen ändert, kannst du die Arbeitsliste erneut ausführen, um den Stand 
 
 ## Schritt 2: Nichts zu tun?
 
-Sind alle vier Listen leer: Operationsdatei mit genau einer Operation
+Sind alle vier Listen leer: weiter mit **Schritt 7 (Nachabruf)**, dann Schritt 9 (Bilanz). Die Bilanz lautet dann
 `{"op": "claude_run", "cards_fixed": 0, "cards_released": 0, "reports_unfounded": 0, "cards_noted": 0, "laws_built": 0, "summary": "Nichts zu tun"}`
-(an `summary` darfst du das Ergebnis der Wochenprüfung anhängen, z. B. „Nichts zu tun. Wochenprüfung: 274 ok“).
-Ausführen. Ende.
+(an `summary` hängst du das Endergebnis der Wochenprüfung samt Nachabruf an, z. B. „Nichts zu tun. Wochenprüfung:
+274 ok; Nachabruf: 45 von 45 erreicht“). Sonst weiter mit Schritt 3.
 
 ## Schritt 3: staleCandidates (selbst prüfen)
 
 Jede Norm mit `check_error = 'Notbremse'`, aus allen Quellen. Ungeprüfte oder `stale` Normen ohne Notbremse
-stehen nicht mehr in der Liste: Schritt 0 hat sie gerade mit Wiederholungen abgefragt; ein zweiter Einzelabruf
-bringt nichts, und die 7-Tage-Regel bzw. das 8-Tage-Sicherheitsnetz greifen von selbst.
+stehen nicht in der Liste: Sie holt einmal gesammelt der Nachabruf am Ende der Sitzung (Schritt 7) nach, nicht
+einzeln mit `norm-fetch.mjs`/`manual_check`; danach greifen 7-Tage-Regel und 8-Tage-Sicherheitsnetz von selbst.
 
 - **Notbremse immer prüfen (R15):** Jede Norm mit `check_error = 'Notbremse'` prüfst du **in derselben
   Sitzung** selbst, gleich aus welcher Quelle (gii, bayern, eu, kba) und wie viele aus einer Quelle stammen:
@@ -247,11 +248,43 @@ Je Meldung die Karte gegen den Normtext prüfen (`norm_texts`; hat eine Norm `pe
   "<Grund>"}`. Damit fällt das Gesetz aus `newLaws`, und die nächste Sitzung beginnt nicht jede Woche neu; der
   Admin sieht den Grund. Nie umgehen (keine abgetippten Normtexte, keine andere Quelle).
 
-## Schritt 7: Bilanz
+## Schritt 7: Nachabruf ungeprüfter Normen (genau einmal, am Ende)
+
+Normen, die Schritt 0 nicht erreicht hat (Status `unchecked`, z. B. Verbindungs-Timeout bei
+gesetze-im-internet.de ohne Ersatzquelle), werden am Ende derselben Sitzung **genau einmal** erneut abgerufen.
+Ohne das würde ein zweiter Ausfall in der Folgewoche das 8-Tage-Netz auslösen. Nur nach einem Schritt 0, der mit
+`finalize.sql` abgeschlossen wurde (sonst entfällt der Nachabruf; in der Bilanz vermerken).
+
+1. `node tools/daily/federal-check.mjs retry` **im Hintergrund starten** (`run_in_background: true`, Timeout z. B.
+   3 600 000 ms), ohne `sleep`-Abfragen. Das Skript nimmt aus `content/daily/bund/state.json` die Normen mit Status
+   `unchecked`, wartet, bis seit dem ersten Abruf mindestens 15 Minuten vergangen sind, und ruft sie mit denselben
+   Wiederholungen (bis zu 20 Minuten je Quelle, Ersatzquelle wie in Schritt 0) erneut ab. Meldet es „Keine
+   ungeprüften Normen: kein Nachabruf nötig“: weiter mit Schritt 9. Meldet es „schon gelaufen“: nicht umgehen,
+   weiter mit Schritt 9 (genau einmal je Lauf).
+2. `content/daily/bund/retry1.sql` lesen und ausführen. Prüfe `run_ok` true. Die Datenbank wertet nur Normen aus,
+   die genau dieser Lauf als ungeprüft gesetzt hat (`not_eligible` nennt die übrigen; Notbremse-Normen gehören zu
+   Schritt 3). **Notbremse** (`brake` true): kein Teil 2, direkt 4. **Sonst**, wenn `need_text` nicht leer ist:
+3. `node tools/daily/federal-check.mjs retry2 <Nummern aus need_text>`, dann `content/daily/bund/retry2.sql` lesen
+   und ausführen. Erwartet: `invalid_hash` leer und `still_without_text` 0 (sonst einmal unverändert erneut übergeben;
+   bleibt es dabei, trotzdem weiter: ohne Text bleibt die Norm ungeprüft).
+4. `content/daily/bund/finalize-retry.sql` lesen und ausführen (`finalize_norm_retry`). Jede wieder erreichte Norm
+   wird genau wie in Schritt 0 behandelt: unverändert → geprüft, Karten mit 7-Tage-Vermerk wieder frei; geändert →
+   offene Änderung, Karten ausgeblendet; fehlend → `weggefallen`; gebremst → `Notbremse`. Die Zähler des Laufs
+   (Kasten „Letzte Prüfung“) zeigen danach den Endstand. Ergebnis notieren.
+
+## Schritt 8: Folgen des Nachabrufs abarbeiten
+
+Hat der Nachabruf Normen geändert, als fehlend gemeldet oder gebremst: Arbeitsliste erneut ausführen (Schritt 1) und
+die **neu hinzugekommenen** Einträge nach Schritt 3 (Notbremse), Schritt 4 (geänderte und weggefallene Normen) und
+Schritt 5 (Meldungen zu deren Karten) bearbeiten, mit denselben Regeln und Zweitprüfung. Kein weiterer Nachabruf.
+Hat der Nachabruf nur `ok` oder weiter ungeprüft ergeben: nichts zu tun.
+
+## Schritt 9: Bilanz
 
 Eine Operationsdatei mit `claude_run`: `cards_fixed` (korrigierte Karten), `cards_released` (freigeschaltete
 Karten), `reports_unfounded` (abgelehnte Meldungen), `cards_noted` (neue Vermerke), `laws_built` (neue
-Gesetze), `summary` (kurz: Wochenprüfung, was geändert wurde, was offen bleibt). Ausführen. Ende.
+Gesetze), `summary` (kurz: Endstand der Wochenprüfung **nach dem Nachabruf** – ok/geändert/ungeprüft wie im
+Ergebnis von `finalize-retry.sql` bzw. `finalize.sql` –, was geändert wurde, was offen bleibt). Ausführen. Ende.
 
 ## Merkliste
 
@@ -261,5 +294,6 @@ Gesetze), `summary` (kurz: Wochenprüfung, was geändert wurde, was offen bleibt
 - Arbeitsdateien nur in `content/`.
 - `npm ci` einmal ganz am Anfang. Befehle nur in den festen Formen und immer mit Argumenten
   (`node tools/daily/…`, `node tools/content/…`, `git status --short`, `git log --oneline -5`), kein `node -e`.
-- Phase 1 im Hintergrund (`run_in_background`), ohne `sleep`-Abfragen.
+- Phase 1 und Nachabruf (`retry`) im Hintergrund (`run_in_background`), ohne `sleep`-Abfragen. Nachabruf genau
+  einmal, am Ende.
 - Nur Projekt `ncxluhrsnjvjgcbgijzr`.
