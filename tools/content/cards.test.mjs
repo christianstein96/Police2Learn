@@ -266,3 +266,45 @@ describe('M5: buildLoadBlock überschreibt keine bestehende Norm', () => {
     expect(b).toMatch(/n\.text_hash <> v\.h or n\.source <> v\.s\) then raise exception/)
   })
 })
+
+describe('Anhängen an ein Gesetz mit Karten (append)', () => {
+  const many = () => make({ n: 94, falls: 24 })
+  it('validateLawFile erlaubt beim Anhängen mehr als 30 Karten, prüft aber weiter den Fallanteil', () => {
+    expect(validateLawFile(many()).join(' ')).toMatch(/Kartenanzahl/)
+    expect(validateLawFile(many(), { append: true })).toEqual([])
+    expect(validateLawFile(make({ n: 94, falls: 10 }), { append: true }).join(' ')).toMatch(/Fallanteil/)
+  })
+  it('validateLawFile verlangt beim Anhängen mindestens eine Karte und höchstens 150', () => {
+    expect(validateLawFile(make({ n: 0, falls: 0 }), { append: true }).join(' ')).toMatch(/Kartenanzahl/)
+    expect(validateLawFile(make({ n: 151, falls: 40 }), { append: true }).join(' ')).toMatch(/Kartenanzahl/)
+  })
+  it('ohne Ladesperre und ohne Platzhalter-Entfernung, ohne delete, update oder Statuswechsel', () => {
+    const sql = buildLoadSql(many(), { append: true })
+    expect(sql).not.toContain('Ladesperre')
+    expect(sql).not.toContain('clear_placeholder_cards')
+    expect(sql).not.toMatch(/\bdelete\b|\btruncate\b|\bdrop\s|\balter\s|\bupdate\b/i)
+  })
+  it('legt Normen nur neu an und bricht bei abweichender Norm ab (M5)', () => {
+    const sql = buildLoadSql(many(), { append: true })
+    expect(sql).toContain('on conflict (law_id, ref) do nothing;')
+    expect(sql).toMatch(/n\.text_hash <> v\.h or n\.source <> v\.s\) then raise exception/)
+  })
+  it('bricht vor dem ersten Einfügen ab, wenn eine Karte mit gleicher Vorderseite schon existiert', () => {
+    const d = many()
+    const sql = buildLoadSql(d, { append: true })
+    const check = sql.indexOf('Karte existiert bereits')
+    expect(check).toBeGreaterThan(-1)
+    expect(check).toBeLessThan(sql.indexOf('insert into public.norms'))
+    expect(check).toBeLessThan(sql.indexOf('insert into public.cards'))
+    expect(sql).toMatch(/if exists \(select 1 from public\.cards where law_id = v_law and front = any \(array\[/)
+    for (const c of d.cards) expect(sql).toContain(`$c$${c.front}$c$`)
+  })
+  it('fügt jede Karte samt Verknüpfung ein', () => {
+    const sql = buildLoadSql(many(), { append: true })
+    expect(sql.match(/insert into public\.cards /g)).toHaveLength(94)
+    expect(sql.match(/insert into public\.card_norms /g)).toHaveLength(94)
+  })
+  it('append und rebuild schließen sich aus', () => {
+    expect(() => buildLoadSql(many(), { append: true, rebuild: true })).toThrow(/append/)
+  })
+})

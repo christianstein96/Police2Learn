@@ -69,6 +69,11 @@ const generated = {
     norms: [{ ref: '§ 242 StGB', source_url: 'https://x', text: TEXT, text_hash: H }],
     cards: [{ kind: 'wissen', front: 'F?', back: 'A.', explanation: 'E.', norm_ref: '§ 242 StGB', norms: ['§ 242 StGB'] }],
   }),
+  loadAppend: buildLoadSql({
+    law: 'StVO',
+    norms: [{ ref: 'Anlage 2 StVO Nr. 72', source_url: 'https://x', text: TEXT, text_hash: H }],
+    cards: [{ kind: 'wissen', front: 'F?', back: 'A.', explanation: 'E.', norm_ref: 'Anlage 2 StVO', norms: ['Anlage 2 StVO Nr. 72'] }],
+  }, { append: true }),
 }
 
 describe('kein löschender Befehl im erzeugten SQL der täglichen Sitzung', () => {
@@ -81,6 +86,9 @@ describe('kein löschender Befehl im erzeugten SQL der täglichen Sitzung', () =
   it('Löschungen nur über die Funktionen aus 0009', () => {
     expect(generated.ops).toContain(`perform public.remove_card_norms('${CARD}', array['${NORM2}']::uuid[]);`)
     expect(generated.load).toContain('perform public.clear_placeholder_cards(v_law);')
+  })
+  it('Anhängen ändert und löscht nichts Bestehendes', () => {
+    expect(generated.loadAppend).not.toMatch(/\bupdate\b|\bdelete\b|clear_placeholder_cards/i)
   })
   it('nur der bewusste Neuaufbau (nie in der täglichen Sitzung) löscht direkt', () => {
     const rebuild = buildLoadSql({ law: 'StGB', norms: [], cards: [] }, { rebuild: true })

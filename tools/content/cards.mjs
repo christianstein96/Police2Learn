@@ -20,6 +20,9 @@ const EINGRIFFSRECHT = new Set(['PAG', 'StPO'])
 const PLACEHOLDER_FRONT = 'Testkarte – wird ersetzt'
 const LOAD_LOCK_MESSAGE = 'Ladesperre: Gesetz hat bereits Karten, Laden nur für Gesetze ohne Karten: '
 const NORM_EXISTS_MESSAGE = 'Norm existiert mit anderem Text oder anderer Quelle: Änderungen nur über apply_manual_check'
+const CARD_EXISTS_MESSAGE = 'Anhängen abgebrochen: Karte existiert bereits mit gleicher Vorderseite im Gesetz '
+/** Kartenanzahl einer Datei: Neuaufbau eines Gesetzes 20–30, Anhängen an ein Gesetz mit Karten 1–150. */
+const CARD_COUNT = { load: [20, 30], append: [1, 150] }
 const isText = (v) => typeof v === 'string' && v.trim() !== ''
 
 /** Erlaubter Fallanteil (0..1) je Gesetz: [min, max]. */
@@ -62,8 +65,11 @@ export function mergeNormsFile(data, normsData) {
   return out
 }
 
-/** Prüft eine Kartendatei. Liefert Fehlertexte; leer = gültig. */
-export function validateLawFile(data) {
+/**
+ * Prüft eine Kartendatei. Liefert Fehlertexte; leer = gültig.
+ * @param {{append?: boolean}} [opts]  `append`: Karten werden an ein Gesetz mit Karten angehängt (1–150 statt 20–30).
+ */
+export function validateLawFile(data, { append = false } = {}) {
   const errors = []
   if (!data || typeof data !== 'object') return ['Datei ist kein Objekt']
   const law = data.law
@@ -83,7 +89,8 @@ export function validateLawFile(data) {
   if (!Array.isArray(data.norms)) errors.push('norms fehlt oder ist kein Array')
   if (!Array.isArray(data.cards)) errors.push('cards fehlt oder ist kein Array')
 
-  if (cards.length < 20 || cards.length > 30) errors.push(`Kartenanzahl ${cards.length}, erlaubt sind 20–30`)
+  const [minCards, maxCards] = append ? CARD_COUNT.append : CARD_COUNT.load
+  if (cards.length < minCards || cards.length > maxCards) errors.push(`Kartenanzahl ${cards.length}, erlaubt sind ${minCards}–${maxCards}`)
 
   const refs = new Set()
   norms.forEach((n, i) => {
@@ -189,10 +196,14 @@ export function normSource(law, norm, lawSource) {
  * Wirft per exception, wenn das Gesetz in public.laws fehlt.
  * Ladesperre: Hat das Gesetz schon echte Karten (nicht nur Platzhalter), bricht das SQL vor dem Löschen ab.
  * Nur mit `{rebuild: true}` (bewusster Neuaufbau, nie in der täglichen Sitzung) entfällt die Sperre.
+ * Mit `{append: true}` werden die Karten an ein Gesetz mit Karten angehängt: keine Ladesperre, nichts wird
+ * gelöscht oder geändert (auch nicht der Status des Gesetzes); gibt es schon eine Karte mit gleicher Vorderseite,
+ * bricht das SQL vor dem ersten Einfügen ab. Neue Normen wie sonst (M5).
  * @param {object} data
- * @param {{rebuild?: boolean}} [opts]
+ * @param {{rebuild?: boolean, append?: boolean}} [opts]
  */
-export function buildLoadBlock(data, { rebuild = false } = {}) {
+export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
+  if (rebuild && append) throw new Error('append und rebuild schließen sich aus')
   const norms = data.norms ?? []
   const cards = data.cards ?? []
   const texts = [
@@ -202,6 +213,7 @@ export function buildLoadBlock(data, { rebuild = false } = {}) {
     PLACEHOLDER_FRONT,
     LOAD_LOCK_MESSAGE + data.law,
     NORM_EXISTS_MESSAGE,
+    CARD_EXISTS_MESSAGE + data.law,
   ].map(String)
   const t = pickTag(texts, 'c')
   const q = (s) => `${t}${s}${t}`
@@ -212,7 +224,14 @@ export function buildLoadBlock(data, { rebuild = false } = {}) {
   out.push('begin')
   out.push(`  select id into v_law from public.laws where short_name = ${q(data.law)};`)
   out.push(`  if v_law is null then raise exception ${q('Gesetz fehlt in public.laws: ' + data.law)}; end if;`)
-  if (!rebuild) {
+  if (append) {
+    // 0. Anhängen: keine Ladesperre, kein Entfernen von Platzhaltern; doppelte Vorderseiten brechen ab.
+    if (cards.length > 0) {
+      out.push(
+        `  if exists (select 1 from public.cards where law_id = v_law and front = any (array[${cards.map((c) => q(c.front)).join(', ')}]::text[])) then raise exception ${q(CARD_EXISTS_MESSAGE + data.law)}; end if;`,
+      )
+    }
+  } else if (!rebuild) {
     // 0./1. Ladesperre und Entfernen der Platzhalter in public.clear_placeholder_cards (0009): Hat das Gesetz
     // echte Karten, bricht sie ab. So enthält das Lade-SQL keinen löschenden Befehl.
     out.push(
@@ -248,8 +267,8 @@ export function buildLoadBlock(data, { rebuild = false } = {}) {
       `  insert into public.card_norms (card_id, norm_id) select v_card, id from public.norms where law_id = v_law and ref = any (array[${c.norms.map(q).join(', ')}]::text[]);`,
     )
   }
-  // 5. Gesetz sichtbar machen (vom Admin angelegte Gesetze stehen auf pending_generation)
-  out.push("  update public.laws set status = 'active' where id = v_law;")
+  // 5. Gesetz sichtbar machen (vom Admin angelegte Gesetze stehen auf pending_generation); beim Anhängen nicht
+  if (!append) out.push("  update public.laws set status = 'active' where id = v_law;")
   out.push('end;')
   return out.join('\n')
 }
