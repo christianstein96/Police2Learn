@@ -1,7 +1,8 @@
 // @vitest-environment node
 // I1: Ganzer Pfad für ein vom Admin angelegtes Gesetz (nicht fest hinterlegt) ohne Programmänderung:
 // fetch-norms.mjs mit --source, Kartendatei ohne Normen, check-cards.mjs führt zusammen und schreibt das Lade-SQL.
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -99,5 +100,47 @@ describe('check-cards.mjs --append (Anhängen an ein Gesetz mit Karten)', () => 
     const r = run('check-cards.mjs', [APPEND, '--append', '--rebuild'])
     expect(r.status).toBe(2)
     expect(r.stderr).toMatch(/append/)
+  })
+})
+
+describe('check-cards.mjs --append --split (Anhängen in Teilen)', () => {
+  const SPLIT = `${BASE}-teile`
+  const cleanup = () => {
+    for (const f of readdirSync(content)) if (f.startsWith(`${SPLIT}.`)) rmSync(`${content}${f}`, { force: true })
+  }
+  afterAll(cleanup)
+  const write = () =>
+    writeFileSync(`${content}${SPLIT}.json`, JSON.stringify({
+      law: LAW, source: 'gii:zzneu',
+      norms: [{ ref: '§ 3 ZZNEU', source_url: 'https://www.gesetze-im-internet.de/zzneu/xml.zip', text: TEXT, text_hash: hashNormText(TEXT), source: 'gii:zzneu' }],
+      cards: Array.from({ length: 120 }, (_, i) => ({
+        kind: i < 36 ? 'fall' : 'wissen', front: `Teilfrage ${i}`, back: `Antwort ${i} ` + 'Text. '.repeat(80), explanation: 'E.', norm_ref: '§ 3 ZZNEU', norms: ['§ 3 ZZNEU'],
+      })),
+    }))
+  it('schreibt nummerierte Teildateien bis etwa 35 KB und gibt Größe und sha256 aus', () => {
+    mkdirSync(content, { recursive: true })
+    write()
+    writeFileSync(`${content}${SPLIT}.load-09.sql`, 'alt') // veraltete Teildatei wird ersetzt
+    const r = run('check-cards.mjs', [SPLIT, '--append', '--split'])
+    expect(r.stderr).toBe('')
+    expect(r.status).toBe(0)
+    const files = readdirSync(content).filter((f) => f.startsWith(`${SPLIT}.load-`)).sort()
+    expect(files.length).toBeGreaterThan(2)
+    expect(files[0]).toBe(`${SPLIT}.load-01.sql`)
+    expect(files).not.toContain(`${SPLIT}.load-09.sql`)
+    for (const f of files) {
+      const sql = readFileSync(`${content}${f}`, 'utf8')
+      expect(Buffer.byteLength(sql, 'utf8')).toBeLessThanOrEqual(35000)
+      expect(sql).not.toMatch(/\bupdate\b|\bdelete\b|\btruncate\b|\bdrop\s|\balter\s/i)
+      expect(r.stdout).toContain(f)
+      expect(r.stdout).toContain(createHash('sha256').update(sql, 'utf8').digest('hex'))
+    }
+    expect(readFileSync(`${content}${files[0]}`, 'utf8')).toContain('insert into public.norms')
+  })
+  it('--split ohne --append wird abgelehnt', () => {
+    write()
+    const r = run('check-cards.mjs', [SPLIT, '--split'])
+    expect(r.status).toBe(2)
+    expect(r.stderr).toMatch(/--split/)
   })
 })

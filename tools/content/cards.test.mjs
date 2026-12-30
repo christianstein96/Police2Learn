@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest'
-import { buildLoadBlock, buildLoadSql, cardsChecksum, mergeNormsFile, resolveLawSource, validateLawFile } from './cards.mjs'
+import { buildAppendBatches, buildLoadBlock, buildLoadSql, cardsChecksum, mergeNormsFile, resolveLawSource, validateLawFile } from './cards.mjs'
 import { hashNormText } from './norm-text.mjs'
 
 const TEXT = 'Wer eine fremde bewegliche Sache einem anderen wegnimmt, um sie sich rechtswidrig zuzueignen, wird bestraft.'
@@ -350,5 +350,72 @@ describe('Anhängen: Prüfsummen gegen Übertragungsfehler (T4)', () => {
     const e = many()
     e.cards[0].back = 'a\u001fb'
     expect(() => buildLoadSql(e, { append: true })).toThrow(/Steuerzeichen/)
+  })
+})
+
+describe('Anhängen in Teilen (buildAppendBatches)', () => {
+  const longText = (i) => `${TEXT} Absatz ${i}. ` + 'Weiterer amtlicher Text. '.repeat(40).trim()
+  const big = () => {
+    const d = make({ n: 60, falls: 18 })
+    d.norms = Array.from({ length: 12 }, (_, i) => norm(`§ ${i + 1} StGB`, longText(i)))
+    d.cards.forEach((c, i) => {
+      c.norms = [`§ ${(i % 12) + 1} StGB`, `§ ${((i + 5) % 12) + 1} StGB`]
+      c.back = `Antwort ${i} ` + 'mit etwas mehr Text. '.repeat(10)
+    })
+    return d
+  }
+  const MAX = 4000
+  it('erst Normteile, dann Kartenteile; jeder Teil ein eigener atomarer Block unter der Grenze', () => {
+    const batches = buildAppendBatches(big(), { maxBytes: MAX })
+    expect(batches.length).toBeGreaterThan(3)
+    const kinds = batches.map((b) => b.kind)
+    expect(kinds.indexOf('cards')).toBeGreaterThan(0)
+    expect(kinds.slice(kinds.indexOf('cards')).every((k) => k === 'cards')).toBe(true)
+    for (const b of batches) {
+      expect(Buffer.byteLength(b.sql, 'utf8')).toBeLessThanOrEqual(MAX)
+      expect(b.sql).toMatch(/^do \$load\d*\$\n/)
+      expect(b.sql).not.toMatch(/\bdelete\b|\btruncate\b|\bdrop\s|\balter\s|\bupdate\b/i)
+    }
+  })
+  it('Normteile: nur Normen, on conflict do nothing, M5 und sha256-Prüfung', () => {
+    const d = big()
+    const batches = buildAppendBatches(d, { maxBytes: MAX }).filter((b) => b.kind === 'norms')
+    expect(batches.flatMap((b) => b.refs)).toEqual(d.norms.map((n) => n.ref))
+    for (const b of batches) {
+      expect(b.sql).not.toContain('insert into public.cards')
+      expect(b.sql).toContain('on conflict (law_id, ref) do nothing;')
+      expect(b.sql).toMatch(/n\.text_hash <> v\.h or n\.source <> v\.s\) then raise exception/)
+      expect(b.sql).toContain("encode(sha256(convert_to(n.text, 'UTF8')), 'hex') <> n.text_hash")
+    }
+  })
+  it('Kartenteile: jede Karte genau einmal in Reihenfolge, Normprüfung, eigene Doppel-Sperre und eigene Prüfsumme', () => {
+    const d = big()
+    const batches = buildAppendBatches(d, { maxBytes: MAX }).filter((b) => b.kind === 'cards')
+    expect(batches.flatMap((b) => b.cards.map((c) => c.front))).toEqual(d.cards.map((c) => c.front))
+    for (const b of batches) {
+      expect(b.sql).not.toContain('insert into public.norms')
+      expect(b.sql).toContain('Anhängen abgebrochen: Norm fehlt oder hat anderen Text')
+      const needed = [...new Set(b.cards.flatMap((c) => c.norms))]
+      for (const r of needed) expect(b.sql).toContain(`(${'$c$'}${r}${'$c$'}, ${'$c$'}${d.norms.find((n) => n.ref === r).text_hash}${'$c$'})`)
+      expect(b.sql).toContain(`is distinct from '${cardsChecksum(b.cards)}' then raise exception`)
+      expect(b.sql).toMatch(/if exists \(select 1 from public\.cards where law_id = v_law and front = any \(array\[/)
+      for (const c of d.cards) {
+        expect(b.sql.includes(`$c$${c.front}$c$`)).toBe(b.cards.includes(c))
+      }
+      expect(b.sql.indexOf('Karte existiert bereits')).toBeLessThan(b.sql.indexOf('insert into public.cards'))
+    }
+  })
+  it('eine Norm über der Grenze bekommt einen eigenen Teil', () => {
+    const d = big()
+    d.norms[3] = norm('§ 4 StGB', longText(3) + ' Langer Zusatz.'.repeat(400))
+    const batches = buildAppendBatches(d, { maxBytes: MAX })
+    const own = batches.find((b) => b.kind === 'norms' && b.refs.includes('§ 4 StGB'))
+    expect(own.refs).toEqual(['§ 4 StGB'])
+    expect(Buffer.byteLength(own.sql, 'utf8')).toBeGreaterThan(MAX)
+  })
+  it('wirft bei ungültigen Eingaben wie das ungeteilte Anhängen', () => {
+    const d = big()
+    d.cards[0].back = 'a\u001fb'
+    expect(() => buildAppendBatches(d, { maxBytes: MAX })).toThrow(/Steuerzeichen/)
   })
 })

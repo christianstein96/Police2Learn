@@ -10,21 +10,30 @@
 // `norms`, kommen sie beim Anhängen aus content/<gesetz>.norms.json (Dateiname des Gesetzes, z. B. stvo.norms.json),
 // nicht aus content/<file>.norms.json. Das SQL prüft nach dem Einfügen jeden Normtext per sha256 gegen seinen
 // text_hash und eine Prüfsumme über alle eingefügten Karten samt Normen (cardsChecksum); bei Abweichung Abbruch.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+// `--append --split` schreibt statt <file>.load.sql die Teile content/<file>.load-01.sql, -02.sql … (je höchstens
+// etwa 35 KB, jeder Teil atomar; erst Normteile, dann Kartenteile, in dieser Reihenfolge laden) und gibt Größe und
+// sha256 jeder Datei aus. Veraltete Teildateien desselben Namens werden vorher entfernt.
+import { createHash } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { buildLoadSql, mergeNormsFile, validateLawFile } from './cards.mjs'
+import { buildAppendBatches, buildLoadSql, mergeNormsFile, validateLawFile } from './cards.mjs'
 import { lawFileName } from './sources.mjs'
 
 const args = process.argv.slice(2)
 const rebuild = args.includes('--rebuild')
 const append = args.includes('--append')
-const arg = args.find((a) => a !== '--rebuild' && a !== '--append')
+const split = args.includes('--split')
+const arg = args.find((a) => a !== '--rebuild' && a !== '--append' && a !== '--split')
 if (!arg) {
   console.error('Aufruf: node tools/content/check-cards.mjs <file> [--append]   (z. B. stgb, freizuegg-eu, stvo-zeichen --append)')
   process.exit(2)
 }
 if (rebuild && append) {
   console.error('--append und --rebuild schließen sich aus')
+  process.exit(2)
+}
+if (split && !append) {
+  console.error('--split gibt es nur zusammen mit --append')
   process.exit(2)
 }
 const contentDir = fileURLToPath(new URL('../../content/', import.meta.url))
@@ -58,8 +67,26 @@ if (errors.length) {
   process.exit(1)
 }
 
+const falls = data.cards.filter((c) => c.kind === 'fall').length
+const summary = `${data.law}${append ? ' (anhängen)' : ''}: ${data.cards.length} Karten, Fallanteil ${Math.round((falls / data.cards.length) * 100)} % (${falls}), ${data.norms.length} Normen`
+if (split) {
+  const batches = buildAppendBatches(data)
+  const partRe = new RegExp(`^${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.load-\\d+\\.sql$`)
+  for (const f of readdirSync(contentDir)) if (partRe.test(f)) rmSync(`${contentDir}${f}`)
+  console.log(summary)
+  console.log(`${batches.length} Teile, in dieser Reihenfolge laden:`)
+  batches.forEach((b, i) => {
+    const name = `${base}.load-${String(i + 1).padStart(2, '0')}.sql`
+    writeFileSync(`${contentDir}${name}`, b.sql)
+    const what = b.kind === 'norms' ? `${b.refs.length} Normen` : `${b.cards.length} Karten`
+    const sha = createHash('sha256').update(b.sql, 'utf8').digest('hex')
+    console.log(`  ${name}  ${Buffer.byteLength(b.sql, 'utf8')} Bytes  ${what}  sha256 ${sha}`)
+  })
+  console.log(`größter Teil: ${Math.max(...batches.map((b) => Buffer.byteLength(b.sql, 'utf8')))} Bytes`)
+  process.exit(0)
+}
+
 const out = `${contentDir}${base}.load.sql`
 writeFileSync(out, buildLoadSql(data, { rebuild, append }))
-const falls = data.cards.filter((c) => c.kind === 'fall').length
-console.log(`${data.law}${append ? ' (anhängen)' : ''}: ${data.cards.length} Karten, Fallanteil ${Math.round((falls / data.cards.length) * 100)} % (${falls}), ${data.norms.length} Normen`)
+console.log(summary)
 console.log(`→ ${out}`)

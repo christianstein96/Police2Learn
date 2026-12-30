@@ -23,6 +23,7 @@ const LOAD_LOCK_MESSAGE = 'Ladesperre: Gesetz hat bereits Karten, Laden nur für
 const NORM_EXISTS_MESSAGE = 'Norm existiert mit anderem Text oder anderer Quelle: Änderungen nur über apply_manual_check'
 const CARD_EXISTS_MESSAGE = 'Anhängen abgebrochen: Karte existiert bereits mit gleicher Vorderseite im Gesetz '
 const NORM_HASH_MESSAGE = 'Anhängen abgebrochen: Normtext passt nicht zum text_hash (SQL unverändert übergeben?)'
+const NORM_MISSING_MESSAGE = 'Anhängen abgebrochen: Norm fehlt oder hat anderen Text (erst die Normteile laden)'
 const CARDS_SUM_MESSAGE = 'Anhängen abgebrochen: Prüfsumme der Karten passt nicht (SQL unverändert übergeben?)'
 // Trennzeichen der Kartenprüfsumme (ASCII Unit/Record/Group Separator); in Kartentexten verboten.
 const US = String.fromCharCode(31)
@@ -225,8 +226,9 @@ export function normSource(law, norm, lawSource) {
  * @param {object} data
  * @param {{rebuild?: boolean, append?: boolean}} [opts]
  */
-export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
+export function buildLoadBlock(data, { rebuild = false, append = false, part } = {}) {
   if (rebuild && append) throw new Error('append und rebuild schließen sich aus')
+  if (part !== undefined && (!append || (part !== 'norms' && part !== 'cards'))) throw new Error(`part „${part}“ nur beim Anhängen (norms|cards)`)
   if (append) {
     for (const n of data.norms ?? []) {
       if (normalizeNormText(n.text) !== n.text) throw new Error(`${n.ref}: Normtext ist nicht normalisiert`)
@@ -237,9 +239,13 @@ export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
       }
     }
   }
-  const norms = data.norms ?? []
-  const cards = data.cards ?? []
+  // Teile (buildAppendBatches): ein Normteil legt nur Normen an, ein Kartenteil nur Karten und prüft seine Normen.
+  const norms = part === 'cards' ? [] : (data.norms ?? [])
+  const cards = part === 'norms' ? [] : (data.cards ?? [])
+  const needed = part === 'cards' ? neededNorms(data, cards) : []
   const texts = [
+    ...needed.flatMap((n) => [n.ref, n.text_hash]),
+    NORM_MISSING_MESSAGE,
     data.law,
     ...norms.flatMap((n) => [n.ref, normSource(data.law, n, data.source), n.source_url, n.text, n.text_hash]),
     ...cards.flatMap((c) => [c.kind, c.front, c.back, c.explanation, c.norm_ref, ...c.norms]),
@@ -299,6 +305,14 @@ export function buildLoadBlock(data, { rebuild = false, append = false } = {}) {
       )
     }
   }
+  // Kartenteil: alle benötigten Normen müssen mit dem erwarteten Text vorhanden sein.
+  if (needed.length > 0) {
+    out.push(
+      `  if (select count(*) from (values ${needed.map((n) => `(${q(n.ref)}, ${q(n.text_hash)})`).join(', ')}) v(ref, h)`,
+      "             join public.norms n on n.law_id = v_law and n.ref = v.ref and n.text_hash = v.h and encode(sha256(convert_to(n.text, 'UTF8')), 'hex') = v.h)",
+      `     <> ${needed.length} then raise exception ${q(NORM_MISSING_MESSAGE)}; end if;`,
+    )
+  }
   // 3. + 4. Karten und Verknüpfungen
   for (const c of cards) {
     out.push(
@@ -330,4 +344,44 @@ export function buildLoadSql(data, opts = {}) {
   const block = buildLoadBlock(data, opts)
   const t = pickTag([block], 'load') // der Block enthält alle Texte samt inneren Tags
   return `do ${t}\n${block}\n${t};\n`
+}
+
+/** Normen der Datei, auf die die Karten verweisen (in Reihenfolge der Datei). */
+function neededNorms(data, cards) {
+  const refs = new Set(cards.flatMap((c) => c.norms))
+  const found = (data.norms ?? []).filter((n) => refs.has(n.ref))
+  if (found.length !== refs.size) throw new Error(`Karten verweisen auf Normen, die in der Datei fehlen: ${[...refs].filter((r) => !found.some((n) => n.ref === r)).join(', ')}`)
+  return found
+}
+
+/**
+ * Anhänge-SQL in Teilen von höchstens `maxBytes` (UTF-8) für Werkzeuge, die SQL nur in begrenzter Länge
+ * annehmen. Jeder Teil ist ein eigener atomarer `do`-Block. Erst die Normteile (nur Normen: on conflict do
+ * nothing, M5, sha256-Prüfung; erneutes Laden schadet nicht), dann die Kartenteile (prüfen ihre Normen samt
+ * Hash, brechen bei schon vorhandener Vorderseite ab, fügen Karten und Verknüpfungen ein und prüfen ihre eigene
+ * Prüfsumme). Eine einzelne Norm über der Grenze bekommt einen eigenen, größeren Teil.
+ * @returns {{kind: 'norms'|'cards', sql: string, refs?: string[], cards?: object[]}[]}
+ */
+export function buildAppendBatches(data, { maxBytes = 35000 } = {}) {
+  buildLoadSql(data, { append: true }) // prüft alle Eingaben wie das ungeteilte Anhängen
+  const size = (sql) => Buffer.byteLength(sql, 'utf8')
+  const pack = (items, make) => {
+    const batches = []
+    let current = []
+    for (const item of items) {
+      if (current.length > 0 && size(make([...current, item])) > maxBytes) {
+        batches.push(current)
+        current = []
+      }
+      current.push(item)
+    }
+    if (current.length > 0) batches.push(current)
+    return batches
+  }
+  const normSql = (norms) => buildLoadSql({ ...data, norms }, { append: true, part: 'norms' })
+  const cardSql = (cards) => buildLoadSql({ ...data, cards }, { append: true, part: 'cards' })
+  return [
+    ...pack(data.norms ?? [], normSql).map((norms) => ({ kind: 'norms', refs: norms.map((n) => n.ref), sql: normSql(norms) })),
+    ...pack(data.cards ?? [], cardSql).map((cards) => ({ kind: 'cards', cards, sql: cardSql(cards) })),
+  ]
 }

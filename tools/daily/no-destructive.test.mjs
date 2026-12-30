@@ -4,7 +4,7 @@
 // „delete from“ enthalten. Löschungen laufen nur über Funktionen aus Migration 0009.
 import { describe, expect, it } from 'vitest'
 import { hashNormText } from '../content/norm-text.mjs'
-import { buildLoadSql } from '../content/cards.mjs'
+import { buildAppendBatches, buildLoadSql } from '../content/cards.mjs'
 import {
   buildOpsSql, cardNoteSql, cardNormsDiffSql, cardUpdateSql, claudeRunSql, lawNoteSql, manualCheckSql,
   normUpsertSql, resolveReportSql, takeOverSql,
@@ -74,6 +74,11 @@ const generated = {
     norms: [{ ref: 'Anlage 2 StVO Nr. 72', source_url: 'https://x', text: TEXT, text_hash: H }],
     cards: [{ kind: 'wissen', front: 'F?', back: 'A.', explanation: 'E.', norm_ref: 'Anlage 2 StVO', norms: ['Anlage 2 StVO Nr. 72'] }],
   }, { append: true }),
+  ...Object.fromEntries(buildAppendBatches({
+    law: 'StVO',
+    norms: [{ ref: 'Anlage 2 StVO Nr. 72', source_url: 'https://x', text: TEXT, text_hash: H }],
+    cards: [{ kind: 'wissen', front: 'F?', back: 'A.', explanation: 'E.', norm_ref: 'Anlage 2 StVO', norms: ['Anlage 2 StVO Nr. 72'] }],
+  }).map((b, i) => [`loadAppendPart${i + 1}`, b.sql])),
 }
 
 describe('kein löschender Befehl im erzeugten SQL der täglichen Sitzung', () => {
@@ -89,6 +94,9 @@ describe('kein löschender Befehl im erzeugten SQL der täglichen Sitzung', () =
   })
   it('Anhängen ändert und löscht nichts Bestehendes', () => {
     expect(generated.loadAppend).not.toMatch(/\bupdate\b|\bdelete\b|clear_placeholder_cards/i)
+    expect(generated.loadAppendPart1).toContain('insert into public.norms')
+    expect(generated.loadAppendPart2).toContain('insert into public.cards')
+    for (const k of ['loadAppendPart1', 'loadAppendPart2']) expect(generated[k]).not.toMatch(/\bupdate\b|\bdelete\b|clear_placeholder_cards/i)
   })
   it('nur der bewusste Neuaufbau (nie in der täglichen Sitzung) löscht direkt', () => {
     const rebuild = buildLoadSql({ law: 'StGB', norms: [], cards: [] }, { rebuild: true })
