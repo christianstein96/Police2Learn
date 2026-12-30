@@ -27,7 +27,7 @@ Stand nach Teil 3 (2026-12-27): Jeder Punkt ist als erledigt oder offen markiert
 
 - Entscheiden, wie GII-Fußnoten behandelt werden. Sie fehlen derzeit im Hash, reine Fußnotenänderungen bleiben unsichtbar. Eine spätere Parser-Änderung ändert alle GII-Hashes. Mögliche Lösung: eigener Fußnoten-Hash. **Erledigt:** Fußnoten bleiben außerhalb des Hashs (Spec); eine reine Fußnotenänderung bleibt unsichtbar.
 - Für Bayern die Überschrift der geladenen Seite gegen den angefragten Artikel prüfen. **Erledigt.**
-- § 41 und § 42 StVO bei Bedarf abrufen und verknüpfen (falls Karten auf Zeicheninhalte bauen). **Offen:** beide Normen sind nicht gespeichert, bisher keine Karte mit ihnen verknüpft.
+- § 41 und § 42 StVO bei Bedarf abrufen und verknüpfen (falls Karten auf Zeicheninhalte bauen). **Erledigt (2026-12-30):** Statt § 41/§ 42 als Ganzes sind die Vorschriftzeichen einzeln gespeichert (Anlage 2 StVO Nr. …, 74 Normen) und 93 neue Karten (68 Wissen, 25 Fall) damit verknüpft; Zweitprüfung aller Karten bestanden. Richtzeichen (§ 42) und Gefahrzeichen bewusst nicht aufgenommen (Entscheidung des Auftraggebers).
 
 ## Offen aus Teil 2
 
