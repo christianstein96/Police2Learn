@@ -55,6 +55,8 @@ begin
   perform public.sync_reviews(jsonb_build_array(jsonb_build_object(
     'client_id','10000000-0000-0000-0000-000000000001','card_id',c1,'known',true,
     'reviewed_at',now(),'box',3,'due_on',(current_date+4))));
+  -- 0013: B speichert die eigene Darstellung
+  insert into public.user_settings(user_id,palette,mode) values (ub,'bordeaux','dunkel');
   reset role;
 
   -- Learner A
@@ -179,6 +181,29 @@ begin
   get diagnostics n = row_count;
   if n <> 0 then raise exception 'FAIL: learner updated foreign profile'; end if;
 
+  -- 0013: user_settings nur eigene Zeile
+  select count(*) into n from public.user_settings;
+  if n <> 0 then raise exception 'FAIL: learner A sees % foreign user_settings', n; end if;
+  insert into public.user_settings(user_id,palette,mode) values (ua,'gruen','hell');
+  update public.user_settings set palette='anthrazit', mode='system', updated_at=now() where user_id=ua;
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'FAIL: learner cannot update own user_settings'; end if;
+  select palette into v from public.user_settings where user_id=ua;
+  if v <> 'anthrazit' then raise exception 'FAIL: own user_settings not stored (%)', v; end if;
+  select count(*) into n from public.user_settings;
+  if n <> 1 then raise exception 'FAIL: learner sees % user_settings rows, expected 1', n; end if;
+  update public.user_settings set palette='blau' where user_id=ub;
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'FAIL: learner updated foreign user_settings'; end if;
+  begin
+    insert into public.user_settings(user_id,palette,mode) values (adm,'blau','hell');
+    raise exception 'FAIL: learner inserted user_settings for someone else';
+  exception when insufficient_privilege then null; end;
+  begin
+    update public.user_settings set palette='pink' where user_id=ua;
+    raise exception 'FAIL: invalid palette accepted';
+  exception when check_violation then null; end;
+
   -- Meldung blendet Karte aus
   insert into public.reports(card_id,user_id,text) values (c3,ua,'Fehler');
   if exists (select 1 from public.cards where id=c3) then raise exception 'FAIL: reported card still visible'; end if;
@@ -240,6 +265,9 @@ begin
   if n <> 1 then raise exception 'FAIL: admin sees % test invites', n; end if;
   select count(*) into n from public.profiles;
   if n < 3 then raise exception 'FAIL: admin sees % profiles', n; end if;
+  -- 0013: auch Admins lesen keine fremde Darstellung
+  select count(*) into n from public.user_settings where user_id<>adm;
+  if n <> 0 then raise exception 'FAIL: admin reads % foreign user_settings', n; end if;
   insert into public.cards(law_id,kind,front,back,explanation,norm_ref) values (law,'wissen','x','x','x','x');
   update public.cards set status='active' where id=c3;
   update public.profiles set role='admin' where id=ub;
@@ -267,7 +295,7 @@ begin
 
   -- anon liest nichts
   set local role anon;
-  foreach t in array array['profiles','categories','laws','cards','progress','review_log','reports','invites','password_resets','norms','card_norms','check_runs','norm_check_results','claude_runs'] loop
+  foreach t in array array['profiles','user_settings','categories','laws','cards','progress','review_log','reports','invites','password_resets','norms','card_norms','check_runs','norm_check_results','claude_runs'] loop
     begin
       execute format('select count(*) from public.%I', t) into n;
       if n <> 0 then raise exception 'FAIL: anon reads %', t; end if;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, Navigate, Route, Routes } from 'react-router-dom';
+import { Link, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import Reports from './Reports';
 import CardEditor from './CardEditor';
@@ -35,23 +35,31 @@ export default function AdminLayout() {
     };
   }, []);
 
-  if (state === 'loading') return <p>Laden …</p>;
+  if (state === 'loading') return <main className="page"><p>Laden …</p></main>;
   if (state === 'forbidden') return <Navigate to="/" replace />;
   if (state === 'error') {
     return (
-      <main>
-        <p>Verwaltung nur mit Internet</p>
-        <Link to="/">Zurück zur Startseite</Link>
+      <main className="page page-narrow">
+        <div className="panel">
+          <p>Verwaltung nur mit Internet</p>
+          <Link to="/" className="btn">Zurück zur Startseite</Link>
+        </div>
       </main>
     );
   }
 
   return (
-    <main>
-      <nav>
-        <Link to="/admin/meldungen">Meldungen</Link> <Link to="/admin/nutzer">Nutzer</Link>{' '}
-        <Link to="/admin/gesetze">Gesetze</Link> <Link to="/">Zurück zur Startseite</Link>
-      </nav>
+    <main className="page admin">
+      <div className="admin-head">
+        <p className="eyebrow">Verwaltung</p>
+        <nav className="tabs" aria-label="Verwaltung">
+          <NavLink to="/admin" end>Übersicht</NavLink>
+          <NavLink to="/admin/meldungen">Meldungen</NavLink>
+          <NavLink to="/admin/nutzer">Nutzer</NavLink>
+          <NavLink to="/admin/gesetze">Gesetze</NavLink>
+          <Link to="/" className="tabs-back">Zurück zur Startseite</Link>
+        </nav>
+      </div>
       <Routes>
         <Route
           index

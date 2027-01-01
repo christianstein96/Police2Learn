@@ -30,8 +30,6 @@ function loadConfig(): SessionConfig | null {
 interface Row { name: string; known: number; total: number }
 interface Data { rows: Row[]; failedCards: Card[] }
 
-const btn: React.CSSProperties = { minHeight: 48, fontSize: '1rem', borderRadius: 8, border: '1px solid #1565c0', background: '#fff', padding: '0 16px' };
-
 export default function Summary() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -86,52 +84,59 @@ export default function Summary() {
     navigate('/session', { state: { config: config ?? undefined, cardIds: failedIds } });
   }
 
+  const pct = total > 0 ? Math.round((known / total) * 100) : 0;
+
   return (
-    <main style={{ padding: 16, maxWidth: 640, margin: '0 auto' }}>
+    <main className="page page-narrow summary">
       <h1>Auswertung</h1>
-      {total === 0 ? (
-        <p>Keine Karten bewertet.</p>
-      ) : (
-        <p style={{ fontSize: '1.2rem' }}>{`${known} von ${total} gewusst (${Math.round((known / total) * 100)} %)`}</p>
-      )}
+      <section className="panel result-panel">
+        {total === 0 ? (
+          <p className="result-text">Keine Karten bewertet.</p>
+        ) : (
+          <>
+            <div className="ring" style={{ ['--pct' as string]: pct }} aria-hidden="true"><span>{pct} %</span></div>
+            <p className="result-text">{`${known} von ${total} gewusst (${pct} %)`}</p>
+          </>
+        )}
+      </section>
 
       {data && data.rows.length > 0 && (
-        <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: 16 }}>
-          <thead>
-            <tr><th style={{ textAlign: 'left' }}>Kategorie</th><th style={{ textAlign: 'right' }}>Gewusst</th></tr>
-          </thead>
-          <tbody>
-            {data.rows.map(r => (
-              <tr key={r.name}>
-                <td>{r.name}</td>
-                <td style={{ textAlign: 'right' }}>{`${r.known}/${r.total}`}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      {data && data.failedCards.length > 0 && (
-        <section>
-          <h2>Nicht gewusst</h2>
-          {data.failedCards.map(c => (
-            <div key={c.id} style={{ marginBottom: 8 }}>
-              <button
-                style={{ ...btn, width: '100%', textAlign: 'left', minHeight: 44 }}
-                aria-expanded={open.has(c.id)}
-                onClick={() => toggle(c.id)}
-              >
-                {c.front}
-              </button>
-              {open.has(c.id) && <p>{c.back}</p>}
-            </div>
-          ))}
+        <section className="panel">
+          <table className="table">
+            <thead>
+              <tr><th>Kategorie</th><th className="num">Gewusst</th></tr>
+            </thead>
+            <tbody>
+              {data.rows.map(r => (
+                <tr key={r.name}>
+                  <td>{r.name}</td>
+                  <td className="num">{`${r.known}/${r.total}`}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </section>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 16 }}>
-        {failedIds.length > 0 && <button style={btn} onClick={retry}>Nochmal nur die Fehler</button>}
-        <button style={btn} onClick={() => navigate('/')}>Zur Startseite</button>
+      {data && data.failedCards.length > 0 && (
+        <section className="panel">
+          <h2>Nicht gewusst</h2>
+          <div className="accordion">
+            {data.failedCards.map(c => (
+              <div key={c.id} className="accordion-item" data-kind={c.kind}>
+                <button type="button" className="accordion-btn" aria-expanded={open.has(c.id)} onClick={() => toggle(c.id)}>
+                  {c.front}
+                </button>
+                {open.has(c.id) && <p className="accordion-body">{c.back}</p>}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <div className="action-stack">
+        {failedIds.length > 0 && <button type="button" className="btn btn-primary btn-lg" onClick={retry}>Nochmal nur die Fehler</button>}
+        <button type="button" className="btn btn-lg" onClick={() => navigate('/')}>Zur Startseite</button>
       </div>
     </main>
   );

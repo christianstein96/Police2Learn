@@ -13,11 +13,6 @@ const FORMATS: { value: FormatChoice; label: string }[] = [
   { value: 'mix', label: 'Mix' },
 ];
 
-const bigButton = (active: boolean): React.CSSProperties => ({
-  minHeight: 48, padding: '8px 16px', borderRadius: 8, border: '1px solid #1565c0',
-  background: active ? '#1565c0' : '#fff', color: active ? '#fff' : '#1565c0', fontSize: '1rem',
-});
-
 export default function SessionSetup() {
   const navigate = useNavigate();
   const [catalogue, setCatalogue] = useState<{ categories: Category[]; laws: Law[] } | null>(null);
@@ -71,64 +66,73 @@ export default function SessionSetup() {
   }
 
   return (
-    <main style={{ maxWidth: 480, margin: '0 auto', padding: 16 }}>
+    <main className="page page-narrow setup">
       <h1>Neue Session</h1>
-      <h2 style={{ fontSize: '1.1rem' }}>Inhalt</h2>
-      {noContent && <p>Inhalte werden geladen – bitte kurz mit dem Internet verbinden.</p>}
-      {categories.map(cat => {
-        const catLaws = laws.filter(l => l.category_id === cat.id);
-        if (catLaws.length === 0) return null;
-        const all = catLaws.every(l => selected.has(l.id));
-        return (
-          <section key={cat.id} style={{ margin: '12px 0' }}>
-            <button type="button" aria-pressed={all} onClick={() => toggleCategory(catLaws)}
-              style={{ ...bigButton(all), width: '100%', textAlign: 'left' }}>
-              {cat.name}
+
+      <section className="panel" aria-labelledby="h-inhalt">
+        <h2 id="h-inhalt"><span className="step" aria-hidden="true">1</span>Inhalt</h2>
+        {noContent && <p className="notice">Inhalte werden geladen – bitte kurz mit dem Internet verbinden.</p>}
+        {categories.map(cat => {
+          const catLaws = laws.filter(l => l.category_id === cat.id);
+          if (catLaws.length === 0) return null;
+          const all = catLaws.every(l => selected.has(l.id));
+          const some = catLaws.filter(l => selected.has(l.id)).length;
+          return (
+            <div key={cat.id} className="cat-block">
+              <div className="cat-head">
+                <button type="button" aria-pressed={all} onClick={() => toggleCategory(catLaws)} className="tile">
+                  {cat.name}
+                </button>
+                <span className="muted small cat-count" aria-hidden="true">{some}/{catLaws.length}</span>
+              </div>
+              <div className="chips">
+                {catLaws.map(l => (
+                  <label key={l.id} className="chip" title={l.full_name || undefined}>
+                    <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggleLaw(l.id)} />
+                    <span>{l.short_name}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+
+      <section className="panel" aria-labelledby="h-zeit">
+        <h2 id="h-zeit"><span className="step" aria-hidden="true">2</span>Zeit</h2>
+        <div className="segmented-buttons">
+          {QUICK_MINUTES.map(m => (
+            <button key={m} type="button" aria-pressed={custom === '' && minutes === m}
+              onClick={() => { setMinutes(m); setCustom(''); }} className="tile tile-sm">
+              {m} Min
             </button>
-            {catLaws.map(l => (
-              <label key={l.id} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 44, paddingLeft: 8 }}>
-                <input type="checkbox" checked={selected.has(l.id)} onChange={() => toggleLaw(l.id)}
-                  style={{ width: 22, height: 22 }} />
-                {l.short_name}
-              </label>
-            ))}
-          </section>
-        );
-      })}
-
-      <h2 style={{ fontSize: '1.1rem' }}>Zeit</h2>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {QUICK_MINUTES.map(m => (
-          <button key={m} type="button" aria-pressed={custom === '' && minutes === m}
-            onClick={() => { setMinutes(m); setCustom(''); }}
-            style={bigButton(custom === '' && minutes === m)}>
-            {m} Min
-          </button>
-        ))}
-      </div>
-      <p>
-        <label>
-          Eigene Minuten{' '}
-          <input inputMode="numeric" value={custom} onChange={e => setCustom(e.target.value)}
-            style={{ width: 80, minHeight: 36 }} />
+          ))}
+        </div>
+        <label className="inline-field">
+          Eigene Minuten
+          <input inputMode="numeric" value={custom} onChange={e => setCustom(e.target.value)} className="input input-short"
+            aria-invalid={customInvalid || undefined} />
         </label>
-      </p>
-      {customInvalid && <p role="alert">Bitte 1 bis 180 Minuten eingeben.</p>}
+        {customInvalid && <p role="alert" className="form-error">Bitte 1 bis 180 Minuten eingeben.</p>}
+      </section>
 
-      <h2 style={{ fontSize: '1.1rem' }}>Format</h2>
-      <div role="radiogroup" aria-label="Format" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-        {FORMATS.map(f => (
-          <label key={f.value} style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: 44 }}>
-            <input type="radio" name="format" checked={format === f.value} onChange={() => setFormat(f.value)} />
-            {f.label}
-          </label>
-        ))}
+      <section className="panel" aria-labelledby="h-format">
+        <h2 id="h-format"><span className="step" aria-hidden="true">3</span>Format</h2>
+        <div role="radiogroup" aria-label="Format" className="segmented">
+          {FORMATS.map(f => (
+            <label key={f.value} className="choice">
+              <input type="radio" name="format" checked={format === f.value} onChange={() => setFormat(f.value)} />
+              <span>{f.label}</span>
+            </label>
+          ))}
+        </div>
+      </section>
+
+      <div className="sticky-action">
+        <button type="button" onClick={start} disabled={!canStart} className="btn btn-primary btn-block btn-lg">
+          Start
+        </button>
       </div>
-
-      <button type="button" onClick={start} disabled={!canStart}
-        style={{ ...bigButton(true), width: '100%', minHeight: 56, marginTop: 16, opacity: canStart ? 1 : 0.5 }}>
-        Start
-      </button>
     </main>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { HashRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import { isAuthRetryableFetchError, type AuthError, type Session } from '@supabase/supabase-js';
 import { AUTH_STORAGE_KEY, supabase } from './lib/supabase';
 import { readStoredSession } from './auth/storedSession';
@@ -11,6 +11,9 @@ import SessionSetup from './pages/SessionSetup';
 import LearnSession from './pages/Session';
 import Summary from './pages/Summary';
 import AdminLayout from './admin/AdminLayout';
+import Settings from './pages/Settings';
+import TopBar from './components/TopBar';
+import { registerThemeSync } from './theme/themeSync';
 import { bindLocalUser, registerSyncTriggers } from './offline/sync';
 
 /** offline: session only read from storage because its access token could not be refreshed. */
@@ -105,15 +108,26 @@ function useAuth() {
   useEffect(() => {
     if (!syncing) return;
     const unsubscribe = registerSyncTriggers(supabase);
-    return () => unsubscribe();
+    const unsubscribeTheme = registerThemeSync(supabase);
+    return () => { unsubscribe(); unsubscribeTheme(); };
   }, [syncing]);
 
   return { session: auth.session, loading: loading || (!!userId && !bound) };
 }
 
+/** Signed-in pages: top bar (home, admin for admins, settings gear) above the page. */
+function Shell() {
+  return (
+    <>
+      <TopBar />
+      <Outlet />
+    </>
+  );
+}
+
 export default function App() {
   const { session, loading } = useAuth();
-  if (loading) return <p>Laden …</p>;
+  if (loading) return <p className="loading">Laden …</p>;
 
   const guard = (element: JSX.Element) =>
     session ? element : <Navigate to="/login" replace />;
@@ -124,11 +138,14 @@ export default function App() {
         <Route path="/login" element={session ? <Navigate to="/" replace /> : <Login />} />
         <Route path="/einladung/:token" element={<Invite />} />
         <Route path="/passwort/:token" element={<ResetPassword />} />
-        <Route path="/" element={guard(<Home />)} />
-        <Route path="/session/neu" element={guard(<SessionSetup />)} />
-        <Route path="/session" element={guard(<LearnSession />)} />
-        <Route path="/auswertung" element={guard(<Summary />)} />
-        <Route path="/admin/*" element={guard(<AdminLayout />)} />
+        <Route element={guard(<Shell />)}>
+          <Route path="/" element={<Home />} />
+          <Route path="/session/neu" element={<SessionSetup />} />
+          <Route path="/session" element={<LearnSession />} />
+          <Route path="/auswertung" element={<Summary />} />
+          <Route path="/einstellungen" element={<Settings />} />
+          <Route path="/admin/*" element={<AdminLayout />} />
+        </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </HashRouter>

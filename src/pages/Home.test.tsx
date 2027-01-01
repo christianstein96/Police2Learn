@@ -1,9 +1,8 @@
 import 'fake-indexeddb/auto';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import Home from './Home';
 import { db } from '../offline/db';
-import { supabase } from '../lib/supabase';
 import { todayBerlin, addDays } from '../learning/leitner';
 import { syncAll } from '../offline/sync';
 
@@ -100,65 +99,23 @@ describe('Home', () => {
     expect(await screen.findByText('1 Tag in Folge')).toBeInTheDocument();
   });
 
-  it('shows Verwaltung with open report counter for admin', async () => {
-    mocks.role = 'admin';
+  it('shows the number of due and new cards', async () => {
     render(<Home />);
-    const link = await screen.findByRole('link', { name: /Verwaltung/ });
-    expect(link).toHaveAttribute('href', '#/admin');
-    await waitFor(() => expect(within(link).getByText('2')).toBeInTheDocument());
+    // due: k1, k2, k3 (Strafrecht), k6 (Polizeirecht); hidden k5 and k8 of a pending law do not count
+    await waitFor(() => expect(screen.getByLabelText('Fällige Karten')).toHaveTextContent('4'));
+    expect(screen.getByLabelText('Neue Karten')).toHaveTextContent('2');
   });
 
-  it('shows Verwaltung without counter when count fails', async () => {
-    mocks.role = 'admin'; mocks.countError = true;
+  it('counts only cards due up to today', async () => {
+    const today = todayBerlin(new Date());
+    await db.progress.bulkPut([
+      { card_id: 'k1', box: 2, due_on: addDays(today, 3), last_reviewed_at: '2026-01-01T00:00:00Z' },
+      { card_id: 'k2', box: 2, due_on: today, last_reviewed_at: '2026-01-01T00:00:00Z' },
+    ]);
     render(<Home />);
-    const link = await screen.findByRole('link', { name: /Verwaltung/ });
-    await waitFor(() => expect(supabase.from).toHaveBeenCalledWith('reports'));
-    expect(link).toHaveTextContent(/^Verwaltung$/);
+    await waitFor(() => expect(screen.getByLabelText('Fällige Karten')).toHaveTextContent('3'));
   });
 
-  it('does not crash when role lookup fails', async () => {
-    mocks.roleError = true;
-    render(<Home />);
-    expect(await screen.findByRole('link', { name: 'Lernen starten' })).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: /Verwaltung/ })).not.toBeInTheDocument();
-  });
-
-  it('signs out after syncing', async () => {
-    const order: string[] = [];
-    vi.mocked(syncAll).mockImplementation(async () => { order.push('sync'); return { ok: true }; });
-    mocks.signOut.mockImplementation(async () => { order.push('signOut'); return { error: null }; });
-    const confirm = vi.spyOn(window, 'confirm');
-    render(<Home />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Abmelden' }));
-    await waitFor(() => expect(mocks.signOut).toHaveBeenCalled());
-    expect(order).toEqual(['sync', 'signOut']);
-    expect(confirm).not.toHaveBeenCalled();
-    confirm.mockRestore();
-  });
-
-  it('warns about reviews that could not be sent and lets the learner cancel', async () => {
-    vi.mocked(syncAll).mockResolvedValue({ ok: false });
-    await db.pendingReviews.add({ client_id: 'r1', card_id: 'k1', known: true, reviewed_at: 'x', box: 2, due_on: 'y' });
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-    render(<Home />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Abmelden' }));
-    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-    expect(confirm.mock.calls[0][0]).toMatch('Es gibt noch nicht übertragene Bewertungen');
-    expect(mocks.signOut).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Abmelden' }));
-    await waitFor(() => expect(mocks.signOut).toHaveBeenCalled());
-    confirm.mockRestore();
-  });
-
-  it('falls back to local sign-out and shows an error if that fails too', async () => {
-    mocks.signOut.mockResolvedValueOnce({ error: new Error('offline') });
-    render(<Home />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Abmelden' }));
-    await waitFor(() => expect(mocks.signOut).toHaveBeenCalledWith({ scope: 'local' }));
-    expect(screen.queryByRole('alert')).toBeNull();
-
-    mocks.signOut.mockReset().mockResolvedValue({ error: new Error('kaputt') });
-    fireEvent.click(screen.getByRole('button', { name: 'Abmelden' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Abmelden fehlgeschlagen');
-  });
+  // Verwaltung (admin link) moved to the top bar: src/components/TopBar.test.tsx
+  // sign-out moved to the settings: src/pages/Settings.test.tsx
 });

@@ -1,0 +1,79 @@
+/* Design tokens: one set per Farbwelt (data-palette) x effective mode (data-theme).
+   Values are checked for WCAG contrast by src/styles/contrast.test.ts. */
+
+:root,
+[data-palette="blau"][data-theme="light"] {
+  --bg: #eef2f7; --surface: #ffffff; --surface-2: #f4f6fa; --border: #cfd8e3;
+  --text: #15202e; --muted: #4b596b;
+  --primary: #1e3a5f; --on-primary: #ffffff; --primary-soft: #dfe8f3; --on-primary-soft: #16304f;
+  --bar: #1e3a5f; --on-bar: #ffffff;
+  --fall: #8a4600; --fall-soft: #fcefdf; --fall-line: #c77a1c;
+  --ok: #1d6b3c; --on-ok: #ffffff; --bad: #a61b29; --bad-soft: #fbe9eb;
+  --focus: #2f6fbf; --shadow: 0 1px 2px rgba(16, 32, 56, .08), 0 4px 16px rgba(16, 32, 56, .08);
+}
+[data-palette="blau"][data-theme="dark"] {
+  --bg: #0c1522; --surface: #142033; --surface-2: #1a2940; --border: #2c3d57;
+  --text: #e5ebf3; --muted: #a3b1c4;
+  --primary: #8db4e8; --on-primary: #0c1522; --primary-soft: #203553; --on-primary-soft: #dce8f8;
+  --bar: #101b2b; --on-bar: #e5ebf3;
+  --fall: #f2b35e; --fall-soft: #3a2a12; --fall-line: #d99636;
+  --ok: #6fcf97; --on-ok: #0c1522; --bad: #ff9a9a; --bad-soft: #3b1d22;
+  --focus: #a9c8f0; --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .35);
+}
+
+[data-palette="gruen"][data-theme="light"] {
+  --bg: #edf3f0; --surface: #ffffff; --surface-2: #f3f7f5; --border: #cddbd4;
+  --text: #13231c; --muted: #485c53;
+  --primary: #1f5240; --on-primary: #ffffff; --primary-soft: #dcebe4; --on-primary-soft: #17402f;
+  --bar: #1f5240; --on-bar: #ffffff;
+  --fall: #8a4600; --fall-soft: #fcefdf; --fall-line: #c77a1c;
+  --ok: #1d6b3c; --on-ok: #ffffff; --bad: #a61b29; --bad-soft: #fbe9eb;
+  --focus: #2b7a5c; --shadow: 0 1px 2px rgba(16, 40, 30, .08), 0 4px 16px rgba(16, 40, 30, .08);
+}
+[data-palette="gruen"][data-theme="dark"] {
+  --bg: #0d1714; --surface: #14221d; --surface-2: #1a2b25; --border: #2a413a;
+  --text: #e3eee9; --muted: #a0b6ac;
+  --primary: #7fd1ad; --on-primary: #0d1714; --primary-soft: #1c3b30; --on-primary-soft: #d6f0e4;
+  --bar: #101c18; --on-bar: #e3eee9;
+  --fall: #f2b35e; --fall-soft: #3a2a12; --fall-line: #d99636;
+  --ok: #6fcf97; --on-ok: #0d1714; --bad: #ff9a9a; --bad-soft: #3b1d22;
+  --focus: #a6e3c8; --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 20px rgba(0, 0, 0, .35);
+}
+
+[data-palette="anthrazit"][data-theme="light"] {
+  --bg: #eff0f2; --surface: #ffffff; --surface-2: #f5f6f7; --border: #d3d7dc;
+  --text: #1b1e22; --muted: #50565e;
+  --primary: #33383f; --on-primary: #ffffff; --primary-soft: #e3e5e9; --on-primary-soft: #23272c;
+  --bar: #2b2f35; --on-bar: #ffffff;
+  --fall: #8a4600; --fall-soft: #fcefdf; --fall-line: #c77a1c;
+  --ok: #1d6b3c; --on-ok: #ffffff; --bad: #a61b29; --bad-soft: #fbe9eb;
+  --focus: #4a6a8f; --shadow: 0 1px 2px rgba(20, 22, 26, .08), 0 4px 16px rgba(20, 22, 26, .08);
+}
+[data-palette="anthrazit"][data-theme="dark"] {
+  --bg: #111315; --surface: #1a1d21; --surface-2: #22262b; --border: #353a42;
+  --text: #e8eaed; --muted: #a8aeb6;
+  --primary: #c9d1db; --on-primary: #111315; --primary-soft: #2c3139; --on-primary-soft: #e8eaed;
+  --bar: #15181b; --on-bar: #e8eaed;
+  --fall: #f2b35e; --fall-soft: #3a2a12; --fall-line: #d99636;
+  --ok: #6fcf97; --on-ok: #111315; --bad: #ff9a9a; --bad-soft: #3b1d22;
+  --focus: #dfe5ec; --shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 6px 20px rgba(0, 0, 0, .4);
+}
+
+[data-palette="bordeaux"][data-theme="light"] {
+  --bg: #f5eff0; --surface: #ffffff; --surface-2: #faf6f7; --border: #e1d1d5;
+  --text: #241418; --muted: #5d4950;
+  --primary: #6e1f33; --on-primary: #ffffff; --primary-soft: #f2e1e5; --on-primary-soft: #5a1829;
+  --bar: #6e1f33; --on-bar: #ffffff;
+  --fall: #8a4600; --fall-soft: #fcefdf; --fall-line: #c77a1c;
+  --ok: #1d6b3c; --on-ok: #ffffff; --bad: #a61b29; --bad-soft: #fbe9eb;
+  --focus: #a0365a; --shadow: 0 1px 2px rgba(50, 16, 26, .08), 0 4px 16px rgba(50, 16, 26, .08);
+}
+[data-palette="bordeaux"][data-theme="dark"] {
+  --bg: #170e11; --surface: #22151a; --surface-2: #2b1b21; --border: #47303a;
+  --text: #f1e6e9; --muted: #bfa9b0;
+  --primary: #f0a3b5; --on-primary: #170e11; --primary-soft: #3f2029; --on-primary-soft: #f8dde4;
+  --bar: #1c1115; --on-bar: #f1e6e9;
+  --fall: #f2b35e; --fall-soft: #3a2a12; --fall-line: #d99636;
+  --ok: #6fcf97; --on-ok: #170e11; --bad: #ff9a9a; --bad-soft: #3b1d22;
+  --focus: #f6c3cf; --shadow: 0 1px 2px rgba(0, 0, 0, .45), 0 6px 20px rgba(0, 0, 0, .4);
+}

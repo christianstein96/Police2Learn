@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useLocation } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { GENERIC_ERROR } from './invoke';
+import AuthPage from './AuthPage';
 import './auth.css';
 
 export default function Login() {
@@ -33,8 +34,7 @@ export default function Login() {
   }
 
   return (
-    <main>
-      <h1>Anmelden</h1>
+    <AuthPage title="Anmelden">
       {notice && <p className="form-success" role="status">{notice}</p>}
       <form className="auth-form" onSubmit={onSubmit} noValidate>
         <label>
@@ -46,8 +46,8 @@ export default function Login() {
           <input type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
         {error && <p role="alert" className="form-error">{error}</p>}
-        <button type="submit" disabled={busy}>Anmelden</button>
+        <button type="submit" className="btn btn-primary" disabled={busy}>Anmelden</button>
       </form>
-    </main>
+    </AuthPage>
   );
 }

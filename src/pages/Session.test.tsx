@@ -85,6 +85,56 @@ describe('Session', () => {
     expect(screen.getByText('Lernhilfe – maßgeblich ist der Gesetzestext.')).toBeInTheDocument();
   });
 
+  it('tapping the card turns it over to the back', async () => {
+    await seed([card('a')]);
+    renderSession({ config });
+    const flashcard = await screen.findByRole('group', { name: 'Karteikarte' });
+    expect(flashcard).toHaveAttribute('data-flipped', 'false');
+    expect(screen.queryByText('Antwort a')).toBeNull();
+    fireEvent.click(screen.getByText('Frage a'));
+    expect(screen.getByText('Antwort a')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'Karteikarte' })).toHaveAttribute('data-flipped', 'true');
+    expect(screen.getByRole('button', { name: 'Gewusst' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Nicht gewusst' })).toBeInTheDocument();
+  });
+
+  it('the card can be turned over with Enter or Space', async () => {
+    await seed([card('a'), card('b')]);
+    renderSession({ config });
+    const flashcard = await screen.findByRole('group', { name: 'Karteikarte' });
+    expect(flashcard).toHaveAttribute('tabindex', '0');
+    flashcard.focus();
+    fireEvent.keyDown(flashcard, { key: 'Enter' });
+    const first = screen.queryByText('Antwort a') ? 'a' : 'b';
+    expect(screen.getByText(`Antwort ${first}`)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    const second = first === 'a' ? 'b' : 'a';
+    await screen.findByText(`Frage ${second}`);
+    const next = screen.getByRole('group', { name: 'Karteikarte' });
+    expect(next).toHaveAttribute('data-flipped', 'false');
+    fireEvent.keyDown(next, { key: ' ' });
+    expect(screen.getByText(`Antwort ${second}`)).toBeInTheDocument();
+  });
+
+  it('other keys do not turn the card and the report button does not turn it either', async () => {
+    await seed([card('a')]);
+    renderSession({ config });
+    const flashcard = await screen.findByRole('group', { name: 'Karteikarte' });
+    fireEvent.keyDown(flashcard, { key: 'a' });
+    expect(screen.queryByText('Antwort a')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Fehler melden' }));
+    expect(screen.queryByText('Antwort a')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('marks case cards with the Fall accent', async () => {
+    await seed([card('f', { kind: 'fall' })]);
+    renderSession({ config });
+    const flashcard = await screen.findByRole('group', { name: 'Karteikarte' });
+    expect(flashcard).toHaveAttribute('data-kind', 'fall');
+    expect(screen.getByText('Fall')).toBeInTheDocument();
+  });
+
   it('filters by lawIds before building the queue', async () => {
     await seed([card('a'), card('x', { law_id: 'other' })]);
     renderSession({ config });
@@ -183,7 +233,9 @@ describe('Session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
     fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Speichern fehlgeschlagen, bitte nochmal versuchen.');
-    expect(screen.getByText('Frage a')).toBeInTheDocument();
+    // still on the same card (turned over: the back repeats the question above the answer)
+    expect(screen.getAllByText('Frage a').length).toBeGreaterThan(0);
+    expect(screen.getByText('Antwort a')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
     expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:1');
   });

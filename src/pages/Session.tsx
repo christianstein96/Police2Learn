@@ -7,6 +7,7 @@ import { buildQueue } from '../learning/queue';
 import { createSessionClock } from '../learning/timer';
 import { todayBerlin } from '../learning/leitner';
 import ReportDialog from '../components/ReportDialog';
+import { CheckIcon, ClockIcon, CrossIcon, FlagIcon, TurnIcon } from '../components/Icons';
 import { SESSION_CONFIG_KEY, SESSION_RESULT_KEY } from '../lib/sessionKeys';
 import type { Card, Review, SessionConfig, SessionResult } from '../lib/types';
 
@@ -32,7 +33,6 @@ function formatTime(ms: number): string {
 
 const SAVE_ERROR = 'Speichern fehlgeschlagen, bitte nochmal versuchen.';
 
-const bigBtn: React.CSSProperties = { minHeight: 56, fontSize: '1.1rem', borderRadius: 8, border: '1px solid #1565c0', background: '#fff' };
 
 export default function LearnSession() {
   const location = useLocation();
@@ -151,46 +151,77 @@ export default function LearnSession() {
     }
   }
 
+  function reveal() { setRevealed(true); }
+
+  function onCardKey(e: React.KeyboardEvent) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    reveal();
+  }
+
   if (!config) return <Navigate to="/session/neu" replace />;
-  if (!queue || !current) return <main style={{ padding: 16 }}><p>Laden …</p></main>;
+  if (!queue || !current) return <main className="page"><p>Laden …</p></main>;
+
+  const isFall = current.kind === 'fall';
 
   return (
-    <main style={{ maxWidth: 480, margin: '0 auto', padding: 16 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <strong aria-label="Restzeit">{formatTime(remaining ?? 0)}</strong>
-        <span>{current.kind === 'fall' ? 'Fall' : 'Wissen'}</span>
+    <main className="page page-narrow session">
+      <div className="session-bar">
+        <span className={`timer${expired ? ' timer-over' : ''}`}>
+          <ClockIcon />
+          <strong aria-label="Restzeit">{formatTime(remaining ?? 0)}</strong>
+        </span>
+        <span className="muted small">Karte {index + 1} von {queue.length}</span>
       </div>
-      {expired && <p role="status" style={{ background: '#fff3cd', padding: 8 }}>Zeit abgelaufen – Karte noch beenden</p>}
-      {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error}</p>}
+      {expired && <p role="status" className="notice notice-warn">Zeit abgelaufen – Karte noch beenden</p>}
+      {notice && <p role="status" className="notice notice-ok">{notice}</p>}
+      {error && <p role="alert" className="form-error">{error}</p>}
 
-      <section style={{ margin: '16px 0' }}>
-        <p style={{ fontSize: '1.2rem', whiteSpace: 'pre-wrap' }}>{current.front}</p>
-        {revealed && (
-          <div>
-            <hr />
-            <p style={{ whiteSpace: 'pre-wrap' }}>{current.back}</p>
-            <p><strong>{current.norm_ref}</strong></p>
-            {current.explanation && <p style={{ whiteSpace: 'pre-wrap' }}>{current.explanation}</p>}
+      <div className="card-stage">
+        <div key={current.id} role="group" aria-label="Karteikarte" tabIndex={0}
+          className="flashcard" data-kind={current.kind} data-flipped={revealed ? 'true' : 'false'}
+          onClick={reveal} onKeyDown={onCardKey}>
+          <div className="flashcard-inner">
+            <section className="face face-front" aria-hidden={revealed || undefined}>
+              <span className={`kind-badge${isFall ? ' kind-fall' : ''}`}>{isFall ? 'Fall' : 'Wissen'}</span>
+              <p className="card-text">{current.front}</p>
+              <span className="flip-hint" aria-hidden="true"><TurnIcon /> Antippen zum Umdrehen</span>
+            </section>
+            {revealed && (
+              <section className="face face-back">
+                <span className={`kind-badge${isFall ? ' kind-fall' : ''}`} aria-hidden="true">{isFall ? 'Fall' : 'Wissen'}</span>
+                <p className="card-question">{current.front}</p>
+                <p className="card-answer">{current.back}</p>
+                <p className="norm-ref">{current.norm_ref}</p>
+                {current.explanation && <p className="card-explanation">{current.explanation}</p>}
+              </section>
+            )}
+          </div>
+        </div>
+        <button type="button" className="report-btn" aria-label="Fehler melden" title="Fehler melden"
+          onClick={() => setReporting(true)}>
+          <FlagIcon /> <span>Melden</span>
+        </button>
+      </div>
+
+      <div className="answer-bar">
+        {!revealed ? (
+          <button type="button" onClick={reveal} className="btn btn-primary btn-block btn-lg">
+            Aufdecken
+          </button>
+        ) : (
+          <div className="answer-buttons">
+            <button type="button" onClick={() => void answer(false)} disabled={busy} className="btn btn-lg btn-bad">
+              <CrossIcon /> Nicht gewusst
+            </button>
+            <button type="button" onClick={() => void answer(true)} disabled={busy} className="btn btn-lg btn-ok">
+              <CheckIcon /> Gewusst
+            </button>
           </div>
         )}
-      </section>
+      </div>
 
-      {!revealed ? (
-        <button type="button" onClick={() => setRevealed(true)} style={{ ...bigBtn, width: '100%', background: '#1565c0', color: '#fff' }}>
-          Aufdecken
-        </button>
-      ) : (
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" onClick={() => void answer(false)} disabled={busy} style={{ ...bigBtn, flex: 1, borderColor: '#c62828' }}>Nicht gewusst</button>
-          <button type="button" onClick={() => void answer(true)} disabled={busy} style={{ ...bigBtn, flex: 1, borderColor: '#2e7d32' }}>Gewusst</button>
-        </div>
-      )}
-
-      <p style={{ marginTop: 16 }}>
-        <button type="button" onClick={() => setReporting(true)} style={{ minHeight: 44 }}>Fehler melden</button>
-      </p>
-      <p><small>Lernhilfe – maßgeblich ist der Gesetzestext.</small></p>
+      <p className="disclaimer">Lernhilfe – maßgeblich ist der Gesetzestext.</p>
 
       {reporting && <ReportDialog onSend={sendReport} onCancel={() => setReporting(false)} blocked={busy} />}
     </main>

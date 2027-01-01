@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { GENERIC_ERROR, invokeFunction } from './invoke';
+import AuthPage from './AuthPage';
 import './auth.css';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -65,8 +66,7 @@ export default function Invite() {
     submitted && hints[key] ? <span className="field-hint" role="alert">{hints[key]}</span> : null;
 
   return (
-    <main>
-      <h1>Einladung</h1>
+    <AuthPage title="Einladung">
       <form className="auth-form" onSubmit={onSubmit} noValidate>
         <label>
           Name
@@ -89,8 +89,8 @@ export default function Invite() {
           {hint('repeat')}
         </label>
         {error && <p role="alert" className="form-error">{error}</p>}
-        <button type="submit" disabled={busy}>Konto anlegen</button>
+        <button type="submit" className="btn btn-primary" disabled={busy}>Konto anlegen</button>
       </form>
-    </main>
+    </AuthPage>
   );
 }
