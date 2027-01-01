@@ -9,6 +9,7 @@ import { todayBerlin } from '../learning/leitner';
 import ReportDialog from '../components/ReportDialog';
 import { CheckIcon, ClockIcon, CrossIcon, FlagIcon, TurnIcon } from '../components/Icons';
 import { SESSION_CONFIG_KEY, SESSION_RESULT_KEY } from '../lib/sessionKeys';
+import { setSessionGuard } from '../lib/sessionGuard';
 import type { Card, Review, SessionConfig, SessionResult } from '../lib/types';
 
 
@@ -55,6 +56,9 @@ export default function LearnSession() {
   const reviewsRef = useRef<Review[]>([]);
   const startedRef = useRef(new Date().toISOString());
   const finishedRef = useRef(false);
+  const ratingRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const focusCardNext = useRef(false);
 
   useEffect(() => {
     if (!config) return;
@@ -104,6 +108,14 @@ export default function LearnSession() {
     navigate('/auswertung', { state: { result } });
   }, [navigate]);
 
+  // leaving through the top bar ends the session through finish() (summary + sync), see TopBar
+  const running = queue != null;
+  useEffect(() => {
+    if (!running) return;
+    setSessionGuard(finish);
+    return () => setSessionGuard(null);
+  }, [running, finish]);
+
   const current = queue ? queue[index] : undefined;
   const expired = clockRef.current?.expired() ?? false;
 
@@ -114,9 +126,20 @@ export default function LearnSession() {
 
   function advance() {
     if (clockRef.current?.expired()) { finish(); return; }
+    focusCardNext.current = true;
     setRevealed(false);
     setIndex(i => i + 1);
   }
+
+  // focus: after revealing -> rating area (not a button, so a held Space cannot rate); after answering -> next card
+  useEffect(() => {
+    if (revealed) ratingRef.current?.focus();
+  }, [revealed]);
+  useEffect(() => {
+    if (!focusCardNext.current) return;
+    focusCardNext.current = false;
+    cardRef.current?.focus();
+  }, [index]);
 
   async function answer(known: boolean) {
     if (!current || busyRef.current) return;
@@ -178,7 +201,7 @@ export default function LearnSession() {
       {error && <p role="alert" className="form-error">{error}</p>}
 
       <div className="card-stage">
-        <div key={current.id} role="group" aria-label="Karteikarte" tabIndex={0}
+        <div key={current.id} ref={cardRef} role="group" aria-label="Karteikarte" tabIndex={0}
           className="flashcard" data-kind={current.kind} data-flipped={revealed ? 'true' : 'false'}
           onClick={reveal} onKeyDown={onCardKey}>
           <div className="flashcard-inner">
@@ -204,7 +227,11 @@ export default function LearnSession() {
         </button>
       </div>
 
-      <div className="answer-bar">
+      <p className="sr-only" aria-live="polite">
+        {revealed ? `Antwort: ${current.back} ${current.norm_ref}` : ''}
+      </p>
+
+      <div className="answer-bar" ref={ratingRef} tabIndex={-1} role="group" aria-label="Bewertung">
         {!revealed ? (
           <button type="button" onClick={reveal} className="btn btn-primary btn-block btn-lg">
             Aufdecken

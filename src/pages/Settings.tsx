@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useSignOut } from '../lib/useSignOut';
 import { GENERIC_ERROR } from '../auth/invoke';
@@ -6,30 +5,39 @@ import PasswordForm from '../auth/PasswordForm';
 import { chooseTheme, MODES, PALETTES, useTheme, type ThemeChoice } from '../theme/theme';
 import { syncTheme } from '../theme/themeSync';
 
+const PW_SHORT = 'Das Passwort muss mindestens 8 Zeichen lang sein.';
+
+/** German text for a rejected password change; only a real length rejection says "8 Zeichen". */
+export function passwordErrorText(error: { status?: number; code?: string; reasons?: string[] }): string {
+  const reasons = error.reasons ?? [];
+  switch (error.code) {
+    case 'same_password':
+      return 'Das neue Passwort muss sich vom bisherigen unterscheiden.';
+    case 'reauthentication_needed':
+    case 'reauthentication_not_valid':
+      return 'Aus Sicherheitsgründen ist eine frische Anmeldung nötig. Bitte abmelden, neu anmelden und das Passwort dann erneut ändern.';
+    case 'weak_password':
+      if (reasons.includes('length')) return PW_SHORT;
+      if (reasons.includes('pwned')) return 'Dieses Passwort ist aus Datenlecks bekannt. Bitte ein anderes wählen.';
+      if (reasons.includes('characters')) return 'Das Passwort braucht mehr Zeichenarten (Groß- und Kleinbuchstaben, Ziffern, Sonderzeichen).';
+      return 'Das Passwort ist zu schwach. Bitte ein anderes wählen.';
+  }
+  if (error.status === 422) return 'Das neue Passwort wurde nicht angenommen. Bitte ein anderes wählen.';
+  return GENERIC_ERROR;
+}
+
 async function changePassword(password: string): Promise<string | null> {
   const { error } = await supabase.auth.updateUser({ password });
-  if (!error) return null;
-  const { status, code } = error as { status?: number; code?: string };
-  if (code === 'same_password') return 'Das neue Passwort muss sich vom bisherigen unterscheiden.';
-  if (code === 'weak_password' || status === 422) return 'Das Passwort muss mindestens 8 Zeichen lang sein.';
-  return GENERIC_ERROR;
+  return error ? passwordErrorText(error as { status?: number; code?: string; reasons?: string[] }) : null;
 }
 
 export default function Settings() {
   const theme = useTheme();
   const signOut = useSignOut();
-  const [userId, setUserId] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    supabase.auth.getSession()
-      .then(({ data }) => { if (active) setUserId(data.session?.user.id ?? null); })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, []);
 
   function choose(choice: Partial<ThemeChoice>) {
-    chooseTheme(choice, userId);
+    // owner: the bound user (setThemeUser in App); unknown yet -> claimed at the next sync
+    chooseTheme(choice);
     void syncTheme(supabase);
   }
 

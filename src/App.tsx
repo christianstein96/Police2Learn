@@ -14,6 +14,7 @@ import AdminLayout from './admin/AdminLayout';
 import Settings from './pages/Settings';
 import TopBar from './components/TopBar';
 import { registerThemeSync } from './theme/themeSync';
+import { setThemeUser } from './theme/theme';
 import { bindLocalUser, registerSyncTriggers } from './offline/sync';
 
 /** offline: session only read from storage because its access token could not be refreshed. */
@@ -104,6 +105,8 @@ function useAuth() {
   }, [userId]);
 
   const bound = !!userId && boundUser === userId;
+  // theme choices belong to the bound user, also in the offline fallback session (F1)
+  useEffect(() => { setThemeUser(bound ? userId : null); }, [bound, userId]);
   const syncing = bound && !auth.offline;
   useEffect(() => {
     if (!syncing) return;

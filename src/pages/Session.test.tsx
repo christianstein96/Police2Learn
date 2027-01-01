@@ -6,6 +6,7 @@ import LearnSession from './Session';
 import { db } from '../offline/db';
 import { queueReport, recordAnswer, syncAll } from '../offline/sync';
 import { todayBerlin } from '../learning/leitner';
+import { getSessionGuard } from '../lib/sessionGuard';
 
 vi.mock('../lib/supabase', () => ({ supabase: { tag: 'sb' } }));
 vi.mock('../offline/sync', () => ({
@@ -133,6 +134,47 @@ describe('Session', () => {
     const flashcard = await screen.findByRole('group', { name: 'Karteikarte' });
     expect(flashcard).toHaveAttribute('data-kind', 'fall');
     expect(screen.getByText('Fall')).toBeInTheDocument();
+  });
+
+  it('registers a guard while running; ending through it shows the summary and syncs', async () => {
+    await seed([card('a'), card('b')]);
+    const { unmount } = renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    const end = getSessionGuard();
+    expect(end).toBeTypeOf('function');
+    await act(async () => { end!(); });
+    expect(await screen.findByTestId('summary')).toHaveTextContent('reviews:1');
+    expect(syncAll).toHaveBeenCalled();
+    expect(getSessionGuard()).toBeNull();
+    unmount();
+  });
+
+  it('after revealing, focus moves to the rating area and the answer is announced', async () => {
+    await seed([card('a')]);
+    const { container } = renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    const live = container.querySelector('[aria-live="polite"]')!;
+    expect(live).toBeInTheDocument();
+    expect(live).toHaveTextContent('');
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Bewertung' }));
+    expect(live).toHaveTextContent('Antwort a');
+    expect(live).toHaveTextContent('§ a');
+  });
+
+  it('after answering, focus moves to the next card', async () => {
+    await seed([card('a'), card('b')]);
+    const { container } = renderSession({ config });
+    const first = await screen.findByRole('group', { name: 'Karteikarte' });
+    first.focus();
+    fireEvent.keyDown(first, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Karteikarte' })).toHaveAttribute('data-flipped', 'false'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('group', { name: 'Karteikarte' })));
+    expect(container.querySelector('[aria-live="polite"]')).toHaveTextContent('');
   });
 
   it('filters by lawIds before building the queue', async () => {

@@ -18,6 +18,8 @@ declare
   n int;
   v text;
   ts timestamptz;
+  ts2 timestamptz;
+  b boolean;
   t text;
 begin
   -- Setup als Besitzer
@@ -203,6 +205,22 @@ begin
     update public.user_settings set palette='pink' where user_id=ua;
     raise exception 'FAIL: invalid palette accepted';
   exception when check_violation then null; end;
+  -- 0014: updated_at setzt die Datenbank (nicht das Gerät); Compare-and-set über set_user_settings
+  update public.user_settings set updated_at='2000-01-01' where user_id=ua;
+  select updated_at into ts from public.user_settings where user_id=ua;
+  if ts <= '2000-01-01' then raise exception 'FAIL: client-chosen updated_at kept (%)', ts; end if;
+  select s.applied, s.updated_at into b, ts2 from public.set_user_settings('gruen','hell',ts) s;
+  if not b or ts2 <= ts then raise exception 'FAIL: set_user_settings with current base not applied'; end if;
+  select s.applied, s.palette into b, v from public.set_user_settings('bordeaux','dunkel',ts) s;
+  if b or v <> 'gruen' then raise exception 'FAIL: stale base overwrote newer choice (applied %, palette %)', b, v; end if;
+  select palette into v from public.user_settings where user_id=ua;
+  if v <> 'gruen' then raise exception 'FAIL: stale set_user_settings changed the row (%)', v; end if;
+  select s.applied into b from public.set_user_settings('anthrazit','system',null) s;
+  if not b then raise exception 'FAIL: set_user_settings without base not applied'; end if;
+  begin
+    perform public.set_user_settings('pink','hell',null);
+    raise exception 'FAIL: set_user_settings accepted invalid palette';
+  exception when check_violation then null; end;
 
   -- Meldung blendet Karte aus
   insert into public.reports(card_id,user_id,text) values (c3,ua,'Fehler');
@@ -229,6 +247,8 @@ begin
   -- 0005: Meldung einer wegen Gesetzesänderung ausgeblendeten Karte überschreibt den Status nicht
   insert into public.reports(card_id,user_id,text) values (c2,ua,'veraltet');
   reset role;
+  select palette into v from public.user_settings where user_id=ub;
+  if v <> 'bordeaux' then raise exception 'FAIL: learner A changed B user_settings (%)', v; end if;
   select status into v from public.cards where id=c2;
   if v <> 'hidden_law_change' then raise exception 'FAIL: report changed hidden_law_change card to %', v; end if;
 
@@ -304,6 +324,10 @@ begin
   begin
     perform public.is_admin();
     raise exception 'FAIL: anon can execute is_admin';
+  exception when insufficient_privilege then null; end;
+  begin
+    perform public.set_user_settings('blau','hell',null);
+    raise exception 'FAIL: anon can use set_user_settings';
   exception when insufficient_privilege then null; end;
   begin
     perform public.sync_reviews('[]'::jsonb);

@@ -1,63 +1,123 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { chooseTheme, getTheme, initTheme, THEME_KEY } from './theme';
-import { syncTheme, type ThemeBackend, type ThemeRow } from './themeSync';
+import { chooseTheme, getTheme, initTheme, setThemeUser, THEME_KEY, type ThemeChoice } from './theme';
+import { syncTheme, type SaveResult, type ThemeBackend, type ThemeRow } from './themeSync';
 
-function backend(row: ThemeRow | null, userId: string | null = 'u1') {
+/** Fake server with the semantics of set_user_settings: server clock, compare-and-set on updated_at. */
+function fakeServer(initial: ThemeRow | null = null, userId: string | null = 'u1') {
+  let row = initial;
+  let tick = 0;
+  const serverTime = () => `2027-01-01T10:00:00.${String(++tick).padStart(6, '0')}+00:00`;
   const b = {
     getUserId: vi.fn(async () => userId),
     fetchTheme: vi.fn(async () => row),
-    saveTheme: vi.fn(async () => undefined),
+    saveTheme: vi.fn(async (choice: ThemeChoice, base: string | null): Promise<SaveResult> => {
+      if (row && base !== null && row.updated_at !== base) return { ...row, applied: false };
+      row = { ...choice, updated_at: serverTime() };
+      return { ...row, applied: true };
+    }),
   } satisfies ThemeBackend;
-  return b;
+  return { b, get row() { return row; }, set row(r: ThemeRow | null) { row = r; } };
 }
 
 describe('syncTheme', () => {
   beforeEach(() => { localStorage.clear(); initTheme(); });
 
   it('applies the stored choice from another device', async () => {
-    const b = backend({ palette: 'anthrazit', mode: 'dunkel', updated_at: '2027-01-01T10:00:00+00:00' });
-    expect(await syncTheme(b)).toBe(true);
-    expect(getTheme()).toMatchObject({ palette: 'anthrazit', mode: 'dunkel', dirty: false, userId: 'u1' });
+    const s = fakeServer({ palette: 'anthrazit', mode: 'dunkel', updated_at: '2027-01-01T09:00:00+00:00' });
+    expect(await syncTheme(s.b)).toBe(true);
+    expect(getTheme()).toMatchObject({ palette: 'anthrazit', mode: 'dunkel', dirty: false, userId: 'u1', serverAt: '2027-01-01T09:00:00+00:00' });
     expect(document.documentElement.dataset.palette).toBe('anthrazit');
     expect(JSON.parse(localStorage.getItem(THEME_KEY)!).palette).toBe('anthrazit');
-    expect(b.saveTheme).not.toHaveBeenCalled();
+    expect(s.b.saveTheme).not.toHaveBeenCalled();
   });
 
-  it('pushes a newer unsaved local choice', async () => {
+  it('saves an unsaved choice against the last row this device saw and keeps the server time', async () => {
+    const s = fakeServer({ palette: 'bordeaux', mode: 'hell', updated_at: 'T0' });
+    await syncTheme(s.b); // device now knows T0
     chooseTheme({ palette: 'gruen' }, 'u1');
-    const b = backend({ palette: 'bordeaux', mode: 'hell', updated_at: '2020-01-01T00:00:00+00:00' });
-    await syncTheme(b);
-    expect(b.saveTheme).toHaveBeenCalledWith('u1', expect.objectContaining({ palette: 'gruen', mode: 'system' }));
+    await syncTheme(s.b);
+    expect(s.b.saveTheme).toHaveBeenLastCalledWith({ palette: 'gruen', mode: 'hell' }, 'T0');
+    expect(s.row).toMatchObject({ palette: 'gruen' });
+    expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: false, serverAt: s.row!.updated_at });
+  });
+
+  it('device clocks do not matter: a server row "from the future" does not block a fresh choice', async () => {
+    const s = fakeServer({ palette: 'bordeaux', mode: 'hell', updated_at: '2999-01-01T00:00:00+00:00' });
+    await syncTheme(s.b);
+    chooseTheme({ palette: 'gruen' }, 'u1');
+    await syncTheme(s.b);
+    expect(s.row!.palette).toBe('gruen');
     expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: false });
   });
 
-  it('a newer server choice beats an older unsaved local one', async () => {
-    chooseTheme({ palette: 'gruen' }, 'u1');
-    const b = backend({ palette: 'bordeaux', mode: 'hell', updated_at: '2999-01-01T00:00:00+00:00' });
-    await syncTheme(b);
-    expect(b.saveTheme).not.toHaveBeenCalled();
-    expect(getTheme()).toMatchObject({ palette: 'bordeaux', mode: 'hell', dirty: false });
+  it('a choice based on an outdated row loses against the newer one saved by another device', async () => {
+    const s = fakeServer({ palette: 'bordeaux', mode: 'hell', updated_at: 'T0' });
+    await syncTheme(s.b);
+    chooseTheme({ palette: 'gruen' }, 'u1'); // offline here ...
+    s.row = { palette: 'anthrazit', mode: 'dunkel', updated_at: 'T1' }; // ... while another device saved
+    await syncTheme(s.b);
+    expect(s.row).toMatchObject({ palette: 'anthrazit' });
+    expect(getTheme()).toMatchObject({ palette: 'anthrazit', mode: 'dunkel', dirty: false, serverAt: 'T1' });
+  });
+
+  it('a choice made before the user was known is saved, not overwritten by the stored row', async () => {
+    const s = fakeServer({ palette: 'bordeaux', mode: 'hell', updated_at: 'T0' });
+    chooseTheme({ palette: 'gruen' }); // e.g. offline fallback session, getSession() without session
+    expect(getTheme()).toMatchObject({ dirty: true, userId: null });
+    await syncTheme(s.b);
+    expect(s.row).toMatchObject({ palette: 'gruen' });
+    expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: false, userId: 'u1' });
+  });
+
+  it('setThemeUser (bound user, also offline) claims the pending choice; later choices get the user directly', () => {
+    chooseTheme({ palette: 'gruen' });
+    setThemeUser('u1');
+    expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: true, userId: 'u1' });
+    chooseTheme({ mode: 'dunkel' });
+    expect(getTheme().userId).toBe('u1');
   });
 
   it('never pushes the unsaved choice of another user', async () => {
     chooseTheme({ palette: 'gruen' }, 'someone-else');
-    const b = backend(null);
-    await syncTheme(b);
-    expect(b.saveTheme).not.toHaveBeenCalled();
+    const s = fakeServer(null);
+    await syncTheme(s.b);
+    expect(s.b.saveTheme).not.toHaveBeenCalled();
+  });
+
+  it('quick successive choices are saved in order; the last choice wins on the server and locally', async () => {
+    const s = fakeServer({ palette: 'blau', mode: 'system', updated_at: 'T0' });
+    await syncTheme(s.b);
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const realSave = s.b.saveTheme.getMockImplementation()!;
+    s.b.saveTheme.mockImplementationOnce(async (c, base) => { await gate; return realSave(c, base); });
+    chooseTheme({ palette: 'gruen' }, 'u1');
+    const first = syncTheme(s.b);
+    await Promise.resolve();
+    chooseTheme({ palette: 'bordeaux' }, 'u1');
+    const second = syncTheme(s.b); // joins the running sync, which runs once more
+    release();
+    await Promise.all([first, second]);
+    expect(s.b.saveTheme).toHaveBeenCalledTimes(2);
+    expect(s.b.saveTheme.mock.calls[0]).toEqual([{ palette: 'gruen', mode: 'system' }, 'T0']);
+    // the second save builds on the row the first one produced (server time), so it is not refused
+    expect(s.b.saveTheme.mock.calls[1]).toEqual([{ palette: 'bordeaux', mode: 'system' }, '2027-01-01T10:00:00.000001+00:00']);
+    expect(s.row).toMatchObject({ palette: 'bordeaux' });
+    expect(getTheme()).toMatchObject({ palette: 'bordeaux', dirty: false, serverAt: s.row!.updated_at });
   });
 
   it('keeps the local choice and reports failure when offline', async () => {
     chooseTheme({ palette: 'gruen' }, 'u1');
-    const b = backend(null);
-    b.fetchTheme.mockRejectedValue(new Error('offline'));
+    const s = fakeServer(null);
+    s.b.saveTheme.mockRejectedValue(new Error('offline'));
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    expect(await syncTheme(b)).toBe(false);
+    expect(await syncTheme(s.b)).toBe(false);
     expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: true });
   });
 
   it('does nothing while signed out', async () => {
-    const b = backend(null, null);
-    expect(await syncTheme(b)).toBe(false);
-    expect(b.fetchTheme).not.toHaveBeenCalled();
+    const s = fakeServer(null, null);
+    expect(await syncTheme(s.b)).toBe(false);
+    expect(s.b.fetchTheme).not.toHaveBeenCalled();
   });
 });

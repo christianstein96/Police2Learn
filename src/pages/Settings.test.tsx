@@ -13,7 +13,7 @@ vi.mock('../offline/sync', () => ({ syncAll: vi.fn() }));
 const mocks = vi.hoisted(() => ({
   signOut: vi.fn(),
   updateUser: vi.fn(),
-  upsert: vi.fn(),
+  rpc: vi.fn(),
   serverRow: null as null | { palette: string; mode: string; updated_at: string },
 }));
 
@@ -26,8 +26,8 @@ vi.mock('../lib/supabase', () => ({
     },
     from: vi.fn(() => ({
       select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: mocks.serverRow, error: null }) }) }),
-      upsert: mocks.upsert,
     })),
+    rpc: mocks.rpc,
   },
 }));
 
@@ -43,7 +43,8 @@ describe('Settings', () => {
     initTheme();
     mocks.signOut.mockReset().mockResolvedValue({ error: null });
     mocks.updateUser.mockReset().mockResolvedValue({ data: {}, error: null });
-    mocks.upsert.mockReset().mockResolvedValue({ error: null });
+    mocks.rpc.mockReset().mockImplementation(async (_fn: string, a: { p_palette: string; p_mode: string }) =>
+      ({ data: [{ palette: a.p_palette, mode: a.p_mode, updated_at: '2027-01-01T12:00:00.000001+00:00', applied: true }], error: null }));
     mocks.serverRow = null;
     vi.mocked(syncAll).mockReset().mockResolvedValue({ ok: true });
     await Promise.all([db.pendingReviews.clear(), db.pendingReports.clear()]);
@@ -66,8 +67,7 @@ describe('Settings', () => {
     expect(screen.getByRole('radio', { name: 'Grün' })).toBeChecked();
     expect(document.documentElement.dataset.palette).toBe('gruen');
     expect(stored()).toMatchObject({ palette: 'gruen', mode: 'system' });
-    await waitFor(() => expect(mocks.upsert).toHaveBeenCalledWith(
-      expect.objectContaining({ user_id: 'u1', palette: 'gruen', mode: 'system' }), { onConflict: 'user_id' }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('set_user_settings', { p_palette: 'gruen', p_mode: 'system', p_base: null }));
     await waitFor(() => expect(stored().dirty).toBe(false));
   });
 
@@ -83,12 +83,13 @@ describe('Settings', () => {
   });
 
   it('keeps the choice after reload (from the local cache) and while offline', async () => {
-    mocks.upsert.mockResolvedValue({ error: { message: 'offline' } });
+    mocks.rpc.mockResolvedValue({ data: null, error: { message: 'offline' } });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const user = userEvent.setup();
     const { unmount } = renderSettings();
     await user.click(screen.getByRole('radio', { name: 'Bordeaux' }));
     await user.click(screen.getByRole('radio', { name: 'Dunkel' }));
-    await waitFor(() => expect(mocks.upsert).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalled());
     unmount();
     expect(stored()).toMatchObject({ palette: 'bordeaux', mode: 'dunkel', dirty: true });
     document.documentElement.removeAttribute('data-palette');
@@ -127,6 +128,47 @@ describe('Settings', () => {
     await user.type(screen.getByLabelText('Passwort wiederholen'), 'geheim123');
     await user.click(screen.getByRole('button', { name: 'Passwort speichern' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Es ist ein Fehler aufgetreten');
+  });
+
+  async function submitPassword(error: Record<string, unknown>) {
+    mocks.updateUser.mockResolvedValue({ data: null, error });
+    const user = userEvent.setup();
+    renderSettings();
+    await user.type(screen.getByLabelText('Neues Passwort'), 'geheim123');
+    await user.type(screen.getByLabelText('Passwort wiederholen'), 'geheim123');
+    await user.click(screen.getByRole('button', { name: 'Passwort speichern' }));
+    return screen.findByRole('alert');
+  }
+
+  it('maps only a too-short password to the 8-character hint', async () => {
+    expect(await submitPassword({ status: 422, code: 'weak_password', reasons: ['length'] }))
+      .toHaveTextContent('Das Passwort muss mindestens 8 Zeichen lang sein.');
+  });
+
+  it('explains other rejections of the password accurately', async () => {
+    expect(await submitPassword({ status: 422, code: 'weak_password', reasons: ['pwned'] }))
+      .toHaveTextContent('Dieses Passwort ist aus Datenlecks bekannt');
+  });
+
+  it('asks for more character types when the complexity rule rejects it', async () => {
+    expect(await submitPassword({ status: 422, code: 'weak_password', reasons: ['characters'] }))
+      .toHaveTextContent('Groß- und Kleinbuchstaben');
+  });
+
+  it('asks to sign in again when Supabase requires reauthentication', async () => {
+    expect(await submitPassword({ status: 401, code: 'reauthentication_needed' }))
+      .toHaveTextContent('Bitte abmelden, neu anmelden');
+  });
+
+  it('same password gets its own message', async () => {
+    expect(await submitPassword({ status: 422, code: 'same_password' }))
+      .toHaveTextContent('muss sich vom bisherigen unterscheiden');
+  });
+
+  it('an unknown 422 does not claim the password is too short', async () => {
+    const alert = await submitPassword({ status: 422, code: 'something_else' });
+    expect(alert).toHaveTextContent('Das neue Passwort wurde nicht angenommen');
+    expect(alert).not.toHaveTextContent('8 Zeichen');
   });
 
   // moved from Home: sign-out now lives in the settings
