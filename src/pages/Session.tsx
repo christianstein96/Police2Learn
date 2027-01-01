@@ -139,6 +139,8 @@ export default function LearnSession() {
     if (!focusCardNext.current) return;
     focusCardNext.current = false;
     cardRef.current?.focus({ preventScroll: true });
+    // a new card always starts at the top (a long previous answer may have left the page scrolled down)
+    window.scrollTo?.(0, 0);
   }, [index]);
 
   async function answer(known: boolean) {
