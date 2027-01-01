@@ -102,7 +102,18 @@ export function initTheme(): void {
     const onChange = () => { if (current.mode === 'system') applyTheme(current); };
     mq.addEventListener?.('change', onChange);
   }
+  if (!storageListening) {
+    storageListening = true;
+    // another tab chose or synced: follow it, so this tab neither shows nor pushes an outdated choice
+    window.addEventListener('storage', e => {
+      if (e.key !== THEME_KEY) return;
+      current = readLocalTheme();
+      applyTheme(current);
+      listeners.forEach(l => l());
+    });
+  }
 }
+let storageListening = false;
 
 export function getTheme(): StoredTheme { return current; }
 
@@ -120,7 +131,7 @@ export function chooseTheme(choice: Partial<ThemeChoice>, userId: string | null 
   store({ ...current, ...choice, dirty: true, userId: userId ?? knownUser, rev: current.rev + 1 });
 }
 
-/** The row stored in the database wins (no unsaved local choice, or another device saved meanwhile). */
+/** The row stored in the database is applied (only when this device has no unsaved tap). */
 export function acceptServerTheme(row: ThemeChoice & { updated_at: string }, userId: string): void {
   store({ ...current, palette: row.palette, mode: row.mode, dirty: false, userId, serverAt: row.updated_at, serverUser: userId });
 }
@@ -128,6 +139,11 @@ export function acceptServerTheme(row: ThemeChoice & { updated_at: string }, use
 /** Our save was applied as `updatedAt`; still dirty if the learner chose again in the meantime. */
 export function markThemeSaved(rev: number, updatedAt: string, userId: string): void {
   store({ ...current, dirty: current.rev !== rev, serverAt: updatedAt, serverUser: userId });
+}
+
+/** Remember the server row's time (base for the next save) without touching the local choice. */
+export function noteServerAt(updatedAt: string, userId: string): void {
+  store({ ...current, serverAt: updatedAt, serverUser: userId });
 }
 
 export function useTheme(): StoredTheme {

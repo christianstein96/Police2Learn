@@ -131,14 +131,14 @@ export default function LearnSession() {
     setIndex(i => i + 1);
   }
 
-  // focus: after revealing -> rating area (not a button, so a held Space cannot rate); after answering -> next card
+  // focus (never scrolls the page: the rating bar is sticky inside scroll-padding): after revealing -> rating area (not a button, so a held Space cannot rate); after answering -> next card
   useEffect(() => {
-    if (revealed) ratingRef.current?.focus();
+    if (revealed) ratingRef.current?.focus({ preventScroll: true });
   }, [revealed]);
   useEffect(() => {
     if (!focusCardNext.current) return;
     focusCardNext.current = false;
-    cardRef.current?.focus();
+    cardRef.current?.focus({ preventScroll: true });
   }, [index]);
 
   async function answer(known: boolean) {

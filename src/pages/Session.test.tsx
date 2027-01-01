@@ -165,6 +165,20 @@ describe('Session', () => {
     expect(live).toHaveTextContent('§ a');
   });
 
+  it('moving focus on reveal and on the next card never scrolls the page', async () => {
+    await seed([card('a'), card('b')]);
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    renderSession({ config });
+    await screen.findByRole('button', { name: 'Aufdecken' });
+    fireEvent.click(screen.getByRole('button', { name: 'Aufdecken' }));
+    expect(focus).toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Gewusst' }));
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Karteikarte' })).toHaveAttribute('data-flipped', 'false'));
+    await waitFor(() => expect(focus.mock.calls.length).toBeGreaterThanOrEqual(2));
+    for (const call of focus.mock.calls) expect(call[0]).toEqual({ preventScroll: true });
+    focus.mockRestore();
+  });
+
   it('after answering, focus moves to the next card', async () => {
     await seed([card('a'), card('b')]);
     const { container } = renderSession({ config });

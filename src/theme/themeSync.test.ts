@@ -50,14 +50,82 @@ describe('syncTheme', () => {
     expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: false });
   });
 
-  it('a choice based on an outdated row loses against the newer one saved by another device', async () => {
+  it('a fresh tap wins even if another device saved since this one last synced (retry on the current row)', async () => {
     const s = fakeServer({ palette: 'bordeaux', mode: 'hell', updated_at: 'T0' });
     await syncTheme(s.b);
-    chooseTheme({ palette: 'gruen' }, 'u1'); // offline here ...
-    s.row = { palette: 'anthrazit', mode: 'dunkel', updated_at: 'T1' }; // ... while another device saved
+    s.row = { palette: 'anthrazit', mode: 'dunkel', updated_at: 'T1' }; // another device saved
+    chooseTheme({ palette: 'gruen' }, 'u1');
     await syncTheme(s.b);
-    expect(s.row).toMatchObject({ palette: 'anthrazit' });
-    expect(getTheme()).toMatchObject({ palette: 'anthrazit', mode: 'dunkel', dirty: false, serverAt: 'T1' });
+    expect(s.b.saveTheme).toHaveBeenCalledTimes(2);
+    expect(s.b.saveTheme.mock.calls[0][1]).toBe('T0'); // refused
+    expect(s.b.saveTheme.mock.calls[1][1]).toBe('T1'); // retried on the current row
+    expect(s.row).toMatchObject({ palette: 'gruen', mode: 'hell' });
+    expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: false, serverAt: s.row!.updated_at });
+  });
+
+  it('a lost save response does not revert the next tap', async () => {
+    const s = fakeServer({ palette: 'blau', mode: 'system', updated_at: 'T0' });
+    await syncTheme(s.b);
+    const realSave = s.b.saveTheme.getMockImplementation()!;
+    s.b.saveTheme.mockImplementationOnce(async (c, base) => { await realSave(c, base); throw new Error('response lost'); });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    chooseTheme({ palette: 'gruen' }, 'u1');
+    expect(await syncTheme(s.b)).toBe(false); // reached the server, answer lost
+    chooseTheme({ palette: 'bordeaux' }, 'u1');
+    await syncTheme(s.b);
+    expect(s.row).toMatchObject({ palette: 'bordeaux' });
+    expect(getTheme()).toMatchObject({ palette: 'bordeaux', dirty: false });
+  });
+
+  it('a tap during the start fetch is saved, the fetched row does not override it', async () => {
+    const s = fakeServer({ palette: 'anthrazit', mode: 'dunkel', updated_at: 'T5' });
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const realFetch = s.b.fetchTheme.getMockImplementation()!;
+    s.b.fetchTheme.mockImplementationOnce(async () => { await gate; return realFetch(); });
+    const start = syncTheme(s.b);
+    await Promise.resolve();
+    chooseTheme({ palette: 'gruen' }, 'u1');
+    const tap = syncTheme(s.b);
+    release();
+    await Promise.all([start, tap]);
+    expect(s.row).toMatchObject({ palette: 'gruen' });
+    expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: false });
+  });
+
+  it('a stored row never overrides an unsaved tap (save fails -> stays local and dirty)', async () => {
+    const s = fakeServer({ palette: 'anthrazit', mode: 'dunkel', updated_at: 'T0' });
+    chooseTheme({ palette: 'gruen' }, 'u1');
+    s.b.saveTheme.mockRejectedValue(new Error('offline'));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await syncTheme(s.b);
+    expect(getTheme()).toMatchObject({ palette: 'gruen', dirty: true });
+  });
+
+  it('a sync queued behind a failed run is not dropped', async () => {
+    const s = fakeServer({ palette: 'blau', mode: 'system', updated_at: 'T0' });
+    await syncTheme(s.b);
+    let fail!: () => void;
+    const gate = new Promise<void>(r => { fail = r; });
+    s.b.saveTheme.mockImplementationOnce(async () => { await gate; throw new Error('timeout'); });
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    chooseTheme({ palette: 'gruen' }, 'u1');
+    const first = syncTheme(s.b);
+    await Promise.resolve();
+    chooseTheme({ palette: 'bordeaux' }, 'u1');
+    const queued = syncTheme(s.b);
+    fail();
+    await Promise.all([first, queued]);
+    expect(s.row).toMatchObject({ palette: 'bordeaux' });
+    expect(getTheme()).toMatchObject({ palette: 'bordeaux', dirty: false });
+  });
+
+  it('follows a choice made in another tab (storage event)', () => {
+    const other = { ...getTheme(), palette: 'bordeaux', mode: 'dunkel', dirty: false };
+    localStorage.setItem(THEME_KEY, JSON.stringify(other));
+    window.dispatchEvent(new StorageEvent('storage', { key: THEME_KEY }));
+    expect(getTheme()).toMatchObject({ palette: 'bordeaux', mode: 'dunkel' });
+    expect(document.documentElement.dataset.palette).toBe('bordeaux');
   });
 
   it('a choice made before the user was known is saved, not overwritten by the stored row', async () => {

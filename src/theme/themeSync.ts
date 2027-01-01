@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { acceptServerTheme, getTheme, isThemeChoice, markThemeSaved, setThemeUser, type ThemeChoice } from './theme';
+import { acceptServerTheme, getTheme, isThemeChoice, markThemeSaved, noteServerAt, setThemeUser, type ThemeChoice } from './theme';
 
 /** updated_at is always the database clock (trigger, migration 0014). */
 export interface ThemeRow extends ThemeChoice { updated_at: string }
@@ -47,18 +47,21 @@ async function runOnce(b: ThemeBackend): Promise<boolean> {
   setThemeUser(userId); // claims a choice made before the user was known
   const local = getTheme();
   if (local.dirty && local.userId === userId) {
-    const base = local.serverUser === userId ? local.serverAt : null;
-    const res = await b.saveTheme({ palette: local.palette, mode: local.mode }, base);
+    const choice = { palette: local.palette, mode: local.mode };
+    let res = await b.saveTheme(choice, local.serverUser === userId ? local.serverAt : null);
+    // An explicit tap is the newest intent: if the row changed since we last saw it (another device,
+    // another tab, or our own save whose answer was lost), retry once on the current row, so the tap wins.
+    if (!res.applied) res = await b.saveTheme(choice, res.updated_at);
     if (res.applied) markThemeSaved(local.rev, res.updated_at, userId);
-    else if (getTheme().rev === local.rev && isThemeChoice(res)) acceptServerTheme(res, userId); // another device saved later
-    else markThemeSaved(-1, res.updated_at, userId); // chosen again meanwhile: next run saves on the new base
+    else noteServerAt(res.updated_at, userId); // still refused (concurrent write): stays dirty, next run retries
     return true;
   }
   const server = await b.fetchTheme(userId);
+  if (!server || !isThemeChoice(server)) return true;
   const now = getTheme();
-  if (server && isThemeChoice(server) && now.rev === local.rev && !(now.dirty && now.userId === userId)) {
-    acceptServerTheme(server, userId);
-  }
+  // a stored row only overrides the local choice when this device has no unsaved tap
+  if (now.dirty && now.userId === userId) noteServerAt(server.updated_at, userId);
+  else if (now.rev === local.rev) acceptServerTheme(server, userId);
   return true;
 }
 
@@ -67,8 +70,9 @@ let again = false;
 
 /**
  * Reconciles the local theme cache with the database. Order is decided by the server: an unsaved choice
- * is written with compare-and-set against the last row this device saw, so it never reverts a newer
- * choice saved by another device; otherwise the stored row is applied. Device clocks play no part.
+ * is written with compare-and-set against the last row this device saw; if that row changed meanwhile the
+ * save is retried once on the current row, so the last tap to reach the server wins. Without an unsaved tap
+ * the stored row is applied. Device clocks play no part.
  * Single-flight: a call during a run schedules one more run. Never throws; false if the server was not reached.
  */
 export function syncTheme(client: SupabaseClient | ThemeBackend): Promise<boolean> {
@@ -79,17 +83,17 @@ export function syncTheme(client: SupabaseClient | ThemeBackend): Promise<boolea
   const b = toBackend(client);
   running = (async () => {
     let ok = false;
-    try {
-      do {
-        again = false;
+    do {
+      again = false;
+      try {
         ok = await runOnce(b);
-      } while (again);
-    } catch (e) {
-      console.warn('theme sync failed', e);
-      ok = false;
-    } finally {
-      running = null;
-    }
+      } catch (e) {
+        // a call queued behind a failed run is not dropped: the loop runs it (again === true)
+        console.warn('theme sync failed', e);
+        ok = false;
+      }
+    } while (again);
+    running = null;
     return ok;
   })();
   return running;
